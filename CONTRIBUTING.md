@@ -28,21 +28,28 @@ through actions that are **proven** read-only. Read its module docstring first; 
   Some of these change state over GET (e.g. `vcdss /cluster/restartKafkaService/{id}`).
 - Reads that return credentials (`getRootPassword`, NKS `kubeconfig`) are blocked too.
 
-These rules are checked against **every API in the official SDK**:
+These rules are checked against **every known NCP API**, the API guides first:
 
 | File | Purpose |
 |---|---|
-| `tests/data/ncp_sdk_apis.txt` | Snapshot of all APIs in [ncloud-sdk-go-v2](https://github.com/NaverCloudPlatform/ncloud-sdk-go-v2) (service, method, path) |
-| `tests/test_sdk_apis.py` | Every read passes, every write and state-changing GET is blocked, the credential list is exact |
-| `scripts/refresh_sdk_apis.sh` | Rebuilds the snapshot from the latest SDK |
+| `src/ncp_mcp/data/ncp_docs.json` | Every API guide operation connected to an allowlisted service, all three zones (see [API docs spec](#api-docs-spec)) |
+| `tests/data/ncp_sdk_apis.txt` | APIs in [ncloud-sdk-go-v2](https://github.com/NaverCloudPlatform/ncloud-sdk-go-v2) that the guides do not document (service, method, path) |
+| `tests/test_guard_apis.py` | Every read passes, every write and state-changing GET is blocked, the credential list is exact |
+| `scripts/refresh_sdk_apis.py` | Rebuilds the SDK list: the latest SDK minus what the guides document |
 
-### Refreshing the SDK snapshot
+The SDK list fills the guides' gaps: services without guide pages (`clouddb`, `vses` at
+`/api/v1`) and actions only the SDK has or names differently (`timeZone`, guide
+`/trigger/timezone`). Each entry in the test's explicit sets notes its source.
+
+### Refreshing
 
 Do this when NCP adds services or APIs, or before a release that touches the guard.
+Refresh the docs spec first, then the SDK list, since it drops what the guides cover:
 
 ```sh
-sh scripts/refresh_sdk_apis.sh        # Git Bash on Windows
-uv run pytest tests/test_sdk_apis.py
+uv run python scripts/make_docs_spec.py <full spec .json>
+uv run python scripts/refresh_sdk_apis.py
+uv run pytest tests/test_guard_apis.py tests/test_docmap.py
 ```
 
 If tests fail, decide for each API named in the failure:
@@ -52,15 +59,33 @@ If tests fail, decide for each API named in the failure:
 | is a read the guard blocks | fix `guard.py` (e.g. add the noun to `NOUN_SEGMENTS`), or add it to `BLOCKED_READS` if blocking it is intended |
 | changes state over GET | add it to `STATE_CHANGING_GETS` (the guard should already block it) |
 | returns secrets | add its segment to `guard.SENSITIVE` and the pair to `SENSITIVE` in the test |
-| belongs to a new service | add the service to `src/ncp_mcp/endpoints.py` with its documented endpoint |
+| belongs to a new service | add the service to `src/ncp_mcp/endpoints.py` with its documented endpoint, and its guide node to `docmap.NODES` |
 
-Commit the refreshed snapshot together with these changes.
+Commit the refreshed files together with these changes.
 
-### Not covered by the snapshot
+## API docs spec
 
-The SDK does not include `billing`, `subaccount`, `sts`, or the government (`gov`) and
-financial (`fin`) zone endpoints. Changes to those need a check against the API docs
-([api.ncloud-docs.com](https://api.ncloud-docs.com/docs/en/home)); cite the page in the PR.
+`src/ncp_mcp/data/ncp_docs.json` lists the operations of the NCP API guides (all three zones)
+that the allowlisted services can call: method, action (path under the service base),
+parameter names, types, required flags, locations, allowed values and defaults. It holds
+facts only, no description text; each row links back to its guide page by `slug`.
+
+| File | Purpose |
+|---|---|
+| `src/ncp_mcp/docmap.py` | Which guide tree node belongs to which service, and how a guide URI becomes an action |
+| `scripts/make_docs_spec.py` | Makes the packaged spec from a full parsed guide spec |
+| `tests/test_docmap.py` | Connection rules, and the spec checked against the guard |
+
+The full parsed guide spec is built outside this repository. To refresh:
+
+```sh
+uv run python scripts/make_docs_spec.py <full spec .json>
+```
+
+The report on stderr lists, per zone, operations kept per service and pages under a mapped
+node whose URI belongs to no allowlisted service. Read the diff of `ncp_docs.json` before
+committing: it is the change log of the connected APIs. When a service is added to
+`endpoints.py`, add its guide node to `docmap.NODES` for each zone where it has docs.
 
 ## NCP API facts this code relies on
 

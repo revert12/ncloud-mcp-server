@@ -10,7 +10,7 @@ import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
-from . import __version__, guard
+from . import __version__, docs, guard
 from .client import MAX_RESULT_CHARS, TIMEOUT, CallError, call
 from .config import LoadResult, Profile, load_profiles
 
@@ -20,6 +20,8 @@ MIN_ITEM_CHARS = 5_000  # floor per call, so a 50-call request still says someth
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True)
+# Reads the packaged docs spec only: no network, no credentials.
+DOCS = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
 
 # Valid profile names are fixed into the tool schema at startup (restart to pick up changes).
 _STARTUP = load_profiles()
@@ -41,7 +43,8 @@ mcp = MCPServer(
         "is added automatically. List parameters are passed as JSON arrays and are "
         "expanded to name.1, name.2. ncp_read runs 1-50 read-only calls at once. "
         "ncp_write exists only when the server is started with NCP_ALLOW_WRITE=true. "
-        "Use 'fields' to keep only the columns you need from large list responses."
+        "Use 'fields' to keep only the columns you need from large list responses. "
+        "Unsure of an action or its parameters? ncp_search_docs, then ncp_get_doc (offline)."
     ),
 )
 
@@ -129,6 +132,52 @@ async def ncp_profiles(verify: bool = False) -> dict[str, Any]:
         for view, ident in zip(out["profiles"], ids):
             view["identity"] = ident
     return out
+
+
+@mcp.tool(annotations=DOCS)
+async def ncp_search_docs(
+    query: str, zone: Literal["pub", "gov", "fin"] | None = None, service: str | None = None
+) -> dict[str, Any]:
+    """Find an Ncloud API action by name or words (English or Korean). Offline, no credentials.
+
+    Returns up to 10 matches (service, action, method, title, zones). An exact action name
+    ranks first. Next: ncp_get_doc for its parameters.
+
+    Args:
+        query: 'getServerInstanceList', 'load balancer listener' or '서버 인스턴스 목록'.
+        zone: Only this zone.
+        service: Only this service key, e.g. 'vserver'.
+    """
+    try:
+        return docs.search(query, zone, service)
+    except docs.DocsError as exc:
+        return {"error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - keep the MCP server alive
+        return _unexpected(exc)
+
+
+@mcp.tool(annotations=DOCS)
+async def ncp_get_doc(
+    service: str, action: str, zone: Literal["pub", "gov", "fin"] | None = None
+) -> dict[str, Any]:
+    """Show an action's method, parameters and guide page. Offline, no credentials.
+
+    One line per parameter: 'name* Type @location in [values] =default' (* required,
+    ? conditional). 'call:' names the tool that runs it (ncp_read or ncp_write).
+    'guide' links each zone's page, which has the descriptions.
+
+    Args:
+        service: Service key, e.g. 'vserver'.
+        action: Action from ncp_search_docs, e.g. 'getServerInstanceList' or '/sub-accounts';
+            a concrete path like '/clusters/abc/kubeconfig' also works.
+        zone: Only this zone.
+    """
+    try:
+        return docs.get(service, action, zone)
+    except docs.DocsError as exc:
+        return {"error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - keep the MCP server alive
+        return _unexpected(exc)
 
 
 @mcp.tool(annotations=READ_ONLY)
