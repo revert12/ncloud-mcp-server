@@ -21,9 +21,10 @@ Read-only rules (anything not proven read-only is treated as a write):
     vses /import/stopDataImportJob/{id}), which is why every segment is checked.
     NOUN_SEGMENTS lists camelCase nouns that only look like verbs (timeZone).
 
-tests/data/ncp_sdk_apis.txt is every API in the official SDK; tests check that each
-read passes and each state-changing GET is blocked. CONTRIBUTING.md explains how to
-refresh it.
+tests/test_guard_apis.py checks these rules against every connected API guide operation
+(data/ncp_docs.json, all zones) plus the official SDK APIs the guides do not document
+(tests/data/ncp_sdk_apis.txt): each read passes and each state-changing GET is blocked.
+CONTRIBUTING.md explains how to refresh both.
 
 Sensitive actions (SENSITIVE) return credentials such as server root passwords or
 kubeconfigs. They are refused by the read-only tools and, like writes, can only be
@@ -53,9 +54,9 @@ SENSITIVE = frozenset({
     "kubeconfig",                         # vnks: GET /clusters/{uuid}/kubeconfig
 })
 
-# REST path segments that look verb-first but are nouns (from the official SDK API list).
+# REST path segments that look verb-first but are nouns.
 NOUN_SEGMENTS = frozenset({
-    "timeZone",  # sourcepipeline / vsourcepipeline: GET /timeZone
+    "timeZone",  # sourcepipeline / vsourcepipeline: GET /timeZone (SDK; the guide has /trigger/timezone)
 })
 
 _VERB_RE = re.compile(r"^([a-z]+)[A-Z]")

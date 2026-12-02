@@ -7,6 +7,79 @@ your configuration. Those entries are marked **Breaking**.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-02
+
+### Added
+- `ncp_search_docs` and `ncp_get_doc`: find an action by name or words (English or Korean), then
+  see its HTTP method, parameters (type, required, allowed values, defaults), guide page, and
+  whether `ncp_read` or `ncp_write` runs it. Both work offline, need no credentials, and are
+  marked read-only and closed-world for MCP clients.
+  Korean queries work through a small Korean-to-English word table (`서버 인스턴스 목록` finds
+  `getServerInstanceList`), and words match whole, not as substrings. `ncp_get_doc` also takes a
+  concrete path (`/clusters/abc/kubeconfig`). For `clouddb` and `vses` (`/api/v1`), which the
+  guides do not document, it says so. Where a guide page gives no method (public Classic Auto
+  Scaling), it shows `GET|POST`, which the shared gateway takes, and says the page states none.
+  The two tool definitions add about 2,000 characters (roughly 500 tokens) to every conversation.
+- A docs spec bundled in the package (`src/ncp_mcp/data/ncp_docs.json`, about 1.1 MB, 70 KB
+  compressed): the operations of the NAVER Cloud API guides, public, government and financial
+  zones, that the allowed services can call. Facts only (method, path, parameter names, types,
+  required flags, allowed values, defaults), no description text; answers link to the guide page.
+  Other regions' pages (Singapore, Japan, government south) are left out.
+  Four government-zone Cache pages list Redis actions under `/vcache/v2` (for example
+  `addCloudRedisUserList`); every other Redis action in all three guides, and the SDK, is under
+  `/vredis/v2`, so they are treated as typos and connected to `vredis` (`docmap.URI_FIXES`).
+  The Cache pages document `vcache` and `vredis` in one page with one parameter table each; each
+  service gets its own table, matched by parameter names (`cloudCache...` / `cloudRedis...`).
+  Four financial-zone operations whose two tables cannot be told apart show no parameters and
+  point to the guide page.
+  How it is built and refreshed: CONTRIBUTING.md.
+- **Allowed services:** `vcache` in the public zone (Cloud DB for Cache API v2, `/vcache/v2`, which
+  also manages Valkey; `vredis`, API v1, Redis only, stays) and `vnas` in the financial zone
+  (`/vnas/v2`). The government and financial zones already allowed both Cache versions.
+  `NCP_MCP_EXTRA_SERVICES="fin:vnas"` is no longer needed. If you limit what the server may
+  call by service, review these two.
+- **Allowed services:** Classic `server` in the government zone (#12). The government guide has no
+  pages for it, but a signed `getAccessControlGroupList` on `ncloud.apigw.gov-ntruss.com/server/v2`
+  returns 200, and Classic servers, ACGs and port forwarding rules are not visible through
+  `vserver`. `NCP_MCP_EXTRA_SERVICES="gov:server"` is no longer needed. `ncp_get_doc` points to
+  the public guide for it.
+- A 400 or 404 from `ncp_read` / `ncp_write` carries a `hint` from the docs spec (#8): the
+  `ncp_get_doc` call that shows the required parameters, or up to three similar documented actions
+  (`billing` `getContractSummaryList` → `/cost/getContractSummaryList`).
+
+### Changed
+- The read-only guard is tested against every connected API guide operation in all three zones,
+  not only the public-zone SDK list. This found three state-changing GETs of Search Engine
+  Service (`restartSearchEngineCluster`, `stopDataImportJob`, `releaseSnapshotScheduling`
+  under `/api/v2`). The guard already blocked them; they are now in the test's explicit list.
+- The official Go SDK stays as a supplement for the guard tests: `tests/data/ncp_sdk_apis.txt`
+  keeps only the SDK APIs the guides do not document (`clouddb`, `vses` at `/api/v1`, and some
+  single actions). `scripts/refresh_sdk_apis.py` replaces `scripts/refresh_sdk_apis.sh`.
+- `endpoints.py` names the API guides as the source of the service addresses; only `clouddb` and
+  `vses` rest on the SDK READMEs.
+- README: the service endpoint table lists each zone's host and path (#9: financial gateway
+  `fin-ncloud.apigw.fin-ntruss.com`, financial billing `billingapi.apigw-pub.fin-ntruss.com`,
+  government Sub Account `/api/v2`), the shared-gateway services per zone, why other services are
+  rejected, and what `NCP_MCP_EXTRA_SERVICES` can add (shared-gateway services only) (#8).
+- README install commands use PyPI (`uvx ncloud-mcp-server@0.8.0`) instead of a git tag.
+
+### Fixed
+- `fields` works on more list shapes (#10): a lone list at the top level or one level down
+  (`vnks` `/clusters` → `{"clusters": [...]}`, `sourcecommit` `/repository` →
+  `{"result": {"total", "repository"}}`). Large results of these shapes are cut by list items too.
+  `paging` reports them: with a `total` field, an incomplete first page is `complete: false`;
+  without one, `complete: null` and the reason. When no single list is found, `fields_note` says the
+  data is returned whole.
+
+### Removed
+Development files only; nothing that runs in the server. Each is in git at the `v0.7.0` tag:
+- `tests/test_sdk_apis.py`, replaced by `tests/test_guard_apis.py`:
+  `git show v0.7.0:tests/test_sdk_apis.py`
+- `scripts/refresh_sdk_apis.sh`, replaced by `scripts/refresh_sdk_apis.py`:
+  `git show v0.7.0:scripts/refresh_sdk_apis.sh`
+- 593 of the 676 rows of `tests/data/ncp_sdk_apis.txt` (the ones the guides now document); the full
+  list: `git show v0.7.0:tests/data/ncp_sdk_apis.txt`
+
 ## [0.7.0] - 2026-11-19
 
 ### Changed
@@ -131,7 +204,8 @@ No git tag exists for this version.
 - Automatic paging and a gateway host allowlist.
 - gitleaks pre-commit hook and GitHub Actions (gitleaks, pytest).
 
-[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.4.0...v0.5.0

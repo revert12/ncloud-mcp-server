@@ -473,3 +473,69 @@ def test_read_rejects_empty_and_too_many():
     assert "non-empty" in asyncio.run(server.ncp_read([]))["error"]
     many = [{"service": "vserver", "action": "getRegionList"}] * (server.MAX_CALLS + 1)
     assert "at most" in asyncio.run(server.ncp_read(many))["error"]
+
+
+# ---- issue #10: list shapes without totalRows / items+hasNext -----------------------
+
+def test_fields_apply_to_a_lone_top_level_list():
+    def handler(req):
+        return httpx.Response(200, json={"clusters": [{"uuid": "a", "name": "c1", "k8sVersion": "1.30"}]})
+
+    r = run(handler, service="vnks", action="/clusters", fields=["name"])
+    assert r["data"] == {"clusters": [{"name": "c1"}]} and "fields_note" not in r
+    assert r["paging"]["complete"] is None and "truncated" not in r
+
+
+def test_fields_and_total_one_level_down():
+    def handler(req):
+        return httpx.Response(200, json={"result": {"total": 3, "repository": [
+            {"id": 1, "name": "r1"}, {"id": 2, "name": "r2"}]}})
+
+    r = run(handler, service="sourcecommit", action="/repository", fields=["name"])
+    assert r["data"]["result"]["repository"] == [{"name": "r1"}, {"name": "r2"}]
+    assert r["paging"]["complete"] is False and r["truncated"]["total"] == 3
+
+
+def test_detail_object_with_a_list_gets_no_paging():
+    def handler(req):
+        return httpx.Response(200, json={"cluster": {"uuid": "a", "name": "c1", "nodePool": [1, 2]}})
+
+    assert "paging" not in run(handler, service="vnks", action="/clusters/a")
+
+
+def test_fields_note_when_no_single_list():
+    def handler(req):
+        return httpx.Response(200, json={"a": [1], "b": [2]})
+
+    assert "fields ignored" in run(handler, service="vnks", action="/clusters", fields=["x"])["fields_note"]
+
+
+# ---- issue #8: 400/404 point to the docs ---------------------------------------------
+
+def test_404_suggests_the_documented_path():
+    def handler(req):
+        return httpx.Response(404, json={"error": "not found"})
+
+    r = run(handler, service="billing", action="getContractSummaryList")
+    assert r["status"] == 404 and "/cost/getContractSummaryList" in r["hint"]
+
+
+def test_400_on_a_documented_action_points_to_ncp_get_doc():
+    def handler(req):
+        return httpx.Response(400, json={"error": "Required field is not specified"})
+
+    r = run(handler, service="billing", action="/cost/getContractSummaryList")
+    assert "ncp_get_doc service=billing action=/cost/getContractSummaryList" in r["hint"]
+
+
+# ---- issue #12: Classic server in the government zone --------------------------------
+
+def test_gov_classic_server_is_allowed():
+    gov = Profile("test-gov", "gov", "AK", "SK")
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(ok_handler)) as http:
+            return await call(http, gov, service="server", action="getAccessControlGroupList")
+
+    r = asyncio.run(go())
+    assert r["request"].startswith("GET https://ncloud.apigw.gov-ntruss.com/server/v2/")

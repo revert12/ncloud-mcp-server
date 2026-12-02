@@ -14,10 +14,16 @@ The tool definitions are small, so connecting the server costs almost no convers
 | Tool | Description |
 |---|---|
 | `ncp_profiles` | Usable profiles and zones, profiles disabled by the rules (with the reason), and whether writes are enabled. With `verify=true`, shows who owns each key (account ID, login alias, main/sub account). Secrets are never returned |
+| `ncp_search_docs` | Finds actions by name or words (English or Korean) in the bundled API guide spec. Works offline, no credentials |
+| `ncp_get_doc` | Shows an action's HTTP method, parameters (type, required, allowed values, defaults) and guide page, and whether `ncp_read` or `ncp_write` runs it. Works offline, no credentials |
 | `ncp_read` | 1 to 50 **read-only** API calls, run 5 at a time. Handles signing, `responseFormatType=json`, list parameter expansion, automatic paging, and `fields` to return only the fields you need. A failed item does not affect the others |
 | `ncp_write` | Calls APIs that create, change or delete resources. **Registered only when the server runs with `NCP_ALLOW_WRITE=true`** |
 
 ```jsonc
+// Not sure which action? Search, look up its parameters, then call it
+ncp_search_docs(query="load balancer listener", service="vloadbalancer")
+ncp_get_doc(service="vserver", action="getServerInstanceList")
+
 // Server list (only the fields you need)
 ncp_read(calls=[{"service": "vserver", "action": "getServerInstanceList", "params": {"regionCode": "KR"},
                  "fields": ["serverName", "serverInstanceStatus.code", "privateIp"]}])
@@ -54,7 +60,8 @@ ncp_read(calls=[
     and allowing POST on a path does not allow DELETE on it.
   - If you used an entry like `subaccount:/sub-accounts` for POST with 0.5.x or earlier, add the method.
 - Callable services are limited to a per-zone allowlist (`src/ncp_mcp/endpoints.py`, based on the official
-  NCP API docs). To use a service that is not listed, add it explicitly, e.g. `NCP_MCP_EXTRA_SERVICES="gov:cdn"`.
+  NCP API docs). To use a service that is not listed, add it explicitly, e.g. `NCP_MCP_EXTRA_SERVICES="gov:cdn"` (shared-gateway services only; see
+  [Services that are not listed](#services-that-are-not-listed)).
 - Read requests are retried up to 2 times on 429, 5xx and timeouts (`NCP_MCP_RETRIES`), and concurrent
   requests are limited to 5 (`NCP_MCP_CONCURRENCY`).
 - A single result is capped at 100,000 characters of JSON, about 25,000 tokens (`NCP_MCP_MAX_RESULT_CHARS`).
@@ -74,7 +81,7 @@ Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/).
 **Claude Code**: register it with one command.
 
 ```sh
-claude mcp add ncloud --scope user -- uvx --from git+https://github.com/revert12/ncloud-mcp-server@v0.7.0 ncloud-mcp-server
+claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.8.0
 ```
 
 `--scope` picks where it is registered.
@@ -92,13 +99,13 @@ Check with `claude mcp list`; remove with `claude mcp remove ncloud`.
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/revert12/ncloud-mcp-server@v0.7.0", "ncloud-mcp-server"]
+      "args": ["ncloud-mcp-server@0.8.0"]
     }
   }
 }
 ```
 
-Pinning a version with a tag is recommended.
+Pinning a version (`@0.8.0`) is recommended. The package is published on [PyPI](https://pypi.org/project/ncloud-mcp-server/).
 
 ## Credentials
 
@@ -132,15 +139,44 @@ The Ncloud CLI can use the same profiles with `--profile <name>`.
 
 ## Service endpoints
 
-| Service | Endpoint |
-|---|---|
-| Default (shared gateway) | `https://ncloud.apigw.<zone>/<service>/v2/<action>` |
-| `billing` | `https://billingapi.apigw.<zone>/billing/v1` |
-| `subaccount` | `https://subaccount.apigw.<zone>/api/v1` |
-| `sts` | `https://sts.apigw.<zone>/api/v1` |
-| `vnks`, `vses`, `vcdss`, `source*`, etc. | See `SPECIAL` in `src/ncp_mcp/endpoints.py` |
+The host and path differ by zone. A service that is not listed for a zone is rejected.
 
-`<zone>` is `ntruss.com` (public), `gov-ntruss.com` (government) or `fin-ntruss.com` (financial).
+| Service | Public (`pub`) | Government (`gov`) | Financial (`fin`) |
+|---|---|---|---|
+| Shared gateway (`/<service>/v2/<action>`) | `ncloud.apigw.ntruss.com` | `ncloud.apigw.gov-ntruss.com` | `fin-ncloud.apigw.fin-ntruss.com` |
+| `billing` | `billingapi.apigw.ntruss.com/billing/v1` | `billingapi.apigw.gov-ntruss.com/billing/v1` | `billingapi.apigw-pub.fin-ntruss.com/billing/v1` |
+| `subaccount` | `subaccount.apigw.ntruss.com/api/v1` | `subaccount.apigw.gov-ntruss.com/api/v2` (Sub Account API v2) | - |
+| `sts` | `sts.apigw.ntruss.com/api/v1` | - | - |
+| `vnks` | `nks.apigw.ntruss.com/vnks/v2` | - | - |
+| `vses` / `vses2` | `vpcsearchengine.apigw.ntruss.com/api/v1`, `/api/v2` | - | - |
+| `vcdss` | `clouddatastreamingservice.apigw.ntruss.com/api/v1` | - | - |
+| `sourcecommit`, `sourcebuild`, `sourcepipeline` | `<service>.apigw.ntruss.com/api/v1` | - | - |
+| `vsourcedeploy`, `vsourcepipeline` | `vpcsourcedeploy.apigw.ntruss.com/api/v1`, `vpcsourcepipeline.apigw.ntruss.com/api/v1` | - | - |
+
+Services on the shared gateway, per zone:
+
+- `pub`: autoscaling, cdn, clouddb, loadbalancer, server, vautoscaling, vcache, vhadoop, vloadbalancer, vmongodb, vmssql,
+  vmysql, vnas, vpc, vpostgresql, vredis, vserver
+- `gov`: server, vautoscaling, vcache, vloadbalancer, vmongodb, vmssql, vmysql, vnas, vpc, vpostgresql, vredis, vserver
+- `fin`: vautoscaling, vcache, vloadbalancer, vmongodb, vmssql, vmysql, vnas, vpc, vpostgresql, vredis, vserver
+
+### Services that are not listed
+
+A service is listed only when its API address is documented (the NAVER Cloud API guides, the official SDK, or for the
+government Classic `server` a verified call). Everything else is rejected so that a typo never sends a signed request to
+an unknown host. `src/ncp_mcp/endpoints.py` is the source of the tables above.
+
+`NCP_MCP_EXTRA_SERVICES="zone:service,..."` (for example `"gov:cdn"`) adds a service **on the shared gateway only**:
+it is called at `https://<zone gateway>/<service>/v2/<action>` with the same signing. It cannot add a service with its own
+host, path or signing. Object Storage, for example, has an S3-compatible API on its own host and cannot be reached this way.
+The read-only and write rules apply to extra services too.
+
+## API guide spec
+
+`ncp_search_docs` and `ncp_get_doc` read `src/ncp_mcp/data/ncp_docs.json`, bundled in the package. It lists, for the
+services this server can call in all three zones, each action's method, path and parameters (names, types, required flags,
+allowed values, defaults), taken from the NAVER Cloud API guides. It holds no description text: each answer links to the
+guide page. The tools never use the network. See [CONTRIBUTING.md](https://github.com/revert12/ncloud-mcp-server/blob/main/CONTRIBUTING.md) for how it is refreshed.
 
 ## Development
 

@@ -1,12 +1,14 @@
 """Service allowlist: service -> (host, base path) per zone.
 
 Only services whose API URL is documented are listed. Sources:
-  * public shared-gateway /v2 services and the special hosts (nks, search engine,
-    data streaming, source*) - official ncloud-sdk-go-v2 READMEs (generated from NCP specs)
-  * billing, subaccount, sts - api.ncloud-docs.com service overviews
-  * government / financial zone services - api-gov / api-fin.ncloud-docs.com overviews
+  * the NCP API guides (api.ncloud-docs.com, api-gov..., api-fin...): host from each
+    service's overview page, base path from its operation pages (docmap.py ties the pages
+    to these keys)
+  * clouddb (Classic) and vses (/api/v1): no guide pages; official ncloud-sdk-go-v2
+    READMEs only. The guide documents Search Engine Service under /api/v2 (vses2).
+  * gov server (Classic): no guide pages; a live call on the gov gateway (issue #12).
 Calls to any other service are rejected. Extra shared-gateway services can be enabled
-explicitly with NCP_MCP_EXTRA_SERVICES="gov:cdn,fin:vnas" (zone:service, mapped to
+explicitly with NCP_MCP_EXTRA_SERVICES="gov:cdn,fin:cdn" (zone:service, mapped to
 https://<zone gateway>/<service>/v2).
 """
 
@@ -31,14 +33,16 @@ _SHARED_V2 = {
     "pub": (
         "autoscaling", "cdn", "clouddb", "loadbalancer", "server", "vautoscaling", "vhadoop",
         "vloadbalancer", "vmongodb", "vmssql", "vmysql", "vnas", "vpc", "vpostgresql",
-        "vredis", "vserver",
+        "vcache", "vredis", "vserver",
     ),
+    # gov "server" (Classic): no gov guide pages; a signed GET of
+    # /server/v2/getAccessControlGroupList on the gov gateway returned 200 (issue #12).
     "gov": (
-        "vserver", "vpc", "vloadbalancer", "vautoscaling", "vnas", "vmysql", "vpostgresql",
+        "server", "vserver", "vpc", "vloadbalancer", "vautoscaling", "vnas", "vmysql", "vpostgresql",
         "vredis", "vcache", "vmssql", "vmongodb",
     ),
     "fin": (
-        "vserver", "vpc", "vloadbalancer", "vautoscaling", "vmysql", "vpostgresql",
+        "vserver", "vpc", "vloadbalancer", "vautoscaling", "vnas", "vmysql", "vpostgresql",
         "vredis", "vcache", "vmssql", "vmongodb",
     ),
 }

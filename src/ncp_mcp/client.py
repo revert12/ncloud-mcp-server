@@ -21,7 +21,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
-from . import endpoints, guard
+from . import docs, endpoints, guard
 from .config import Profile
 from .signer import signed_headers
 
@@ -126,6 +126,21 @@ def _find_rest_page(data: Any) -> bool:
         and isinstance(data.get("items"), list)
         and isinstance(data.get("hasNext"), bool)
     )
+
+
+def _find_list(data: Any) -> tuple[dict, str] | None:
+    """The response's one list: a paging shape above, else the only list at the top level or
+    one level down ({"clusters": [...]}, {"result": {"total": 0, "repository": [...]}})."""
+    page = _find_page(data)
+    if page:
+        return page[0], page[1]
+    if _find_rest_page(data):
+        return data, "items"
+    if not isinstance(data, dict):
+        return None
+    found = [(node, k) for node in [data, *(v for v in data.values() if isinstance(v, dict))]
+             for k, v in node.items() if isinstance(v, list)]
+    return found[0] if len(found) == 1 else None
 
 
 def _pick_field(item: Any, path: str) -> Any:
@@ -244,13 +259,7 @@ def _cap_result(result: dict[str, Any], limit: int) -> None:
     if _json_len(result) <= limit:
         return
     data = result.get("data")
-    target = _find_page(data)
-    if target:
-        node, key, _ = target
-    elif _find_rest_page(data):
-        node, key = data, "items"
-    else:
-        node = key = None
+    node, key = _find_list(data) or (None, None)
 
     hint = ("result exceeded {limit} characters; request fewer columns with 'fields' "
             "or narrow the query with params (raise NCP_MCP_MAX_RESULT_CHARS to allow more)")
@@ -287,6 +296,25 @@ def _cap_result(result: dict[str, Any], limit: int) -> None:
         else:
             hi = mid - 1
     result["data"] = text[:lo]
+
+
+def _doc_hint(zone: str, service: str, action: str) -> str | None:
+    """For a 400/404: point to the documented operation, or to similar ones (offline spec)."""
+    try:
+        docs.get(service, action, zone)
+        return (f"the guide documents this action: ncp_get_doc service={service} "
+                f"action={action} zone={zone} shows its required parameters")
+    except docs.DocsError:
+        pass
+    try:
+        found = docs.search(action, zone, service)["results"][:3]
+    except docs.DocsError:
+        return None
+    if not found:
+        zones = docs._undocumented(service, zone)
+        return docs._undocumented_msg(service, zones) if zones else None
+    names = ", ".join(f"{r['method']} {r['action']}" for r in found)
+    return f"no guide operation '{action}' for {service} in {zone}. Similar: {names} (see ncp_get_doc)"
 
 
 def _check_inputs(params: Any, fields: Any, body: Any) -> None:
@@ -387,6 +415,10 @@ async def call(
         result["attempts"] = attempts
     if status >= 400:
         result["error"] = data
+        if status in (400, 404):
+            hint = _doc_hint(profile.zone, service, rel)
+            if hint:
+                result["hint"] = hint
         return result
 
     paging: dict[str, Any] | None = None
@@ -395,19 +427,18 @@ async def call(
     if paging is not None:
         data = paging.pop("_data")
         result["paging"] = paging
-        if not paging["complete"]:
+        if paging["complete"] is False:
             result["truncated"] = {k: paging.get(k) for k in ("returned", "total", "reason")}
     result["pages"] = paging["pages"] if paging else 1
 
     if fields:
-        target = _find_page(data)
+        target = _find_list(data)
         if target:
-            node, list_key, _ = target
+            node, list_key = target
             node[list_key] = project(node[list_key], fields)
-        elif _find_rest_page(data):
-            data["items"] = project(data["items"], fields)
         else:
-            result["fields_note"] = "no list found in response; fields ignored"
+            result["fields_note"] = ("fields ignored: the response has no single list to filter "
+                                     "(data is returned whole)")
     result["data"] = data
     _cap_result(result, max_chars or MAX_RESULT_CHARS)
     return result
@@ -499,19 +530,26 @@ async def _paginate(
         return {"_data": data, "auto": True, "complete": reason is None, "pages": pages,
                 "returned": len(items), "total": total, **({"reason": reason} if reason else {})}
 
-    # Other list shapes (e.g. government Sub Account v2: totalElements) are not followed
-    # automatically, but an incomplete first page is reported instead of passing silently.
-    if isinstance(data, dict):
-        lists = [k for k, v in data.items() if isinstance(v, list)]
-        total_key = next((k for k in ("totalElements", "totalCount", "totalItems")
-                          if isinstance(data.get(k), int)), None)
-        if total_key and len(lists) == 1:
-            got = len(data[lists[0]])
-            total = data[total_key]
-            info = {"_data": data, "auto": False, "complete": got >= total, "pages": 1,
-                    "returned": got, "total": total}
-            if got < total:
-                info["reason"] = (f"only the first page was returned ({total_key}={total}); "
-                                  "request further pages explicitly")
-            return info
+    # Other list shapes (government Sub Account v2: totalElements; sourcecommit:
+    # {"result": {"total", "repository"}}; vnks: {"clusters"}) are not followed automatically.
+    # An incomplete first page is reported, and a list without a total says completeness is unknown.
+    found = _find_list(data)
+    if found:
+        node, key = found
+        got = len(node[key])
+        total_key = next((k for k in ("totalElements", "totalCount", "totalItems", "total")
+                          if isinstance(node.get(k), int) and not isinstance(node.get(k), bool)), None)
+        if total_key is None:
+            if len(node) > 1:  # a detail object that holds a list, not a list response
+                return None
+            return {"_data": data, "auto": False, "complete": None, "pages": 1,
+                    "returned": got, "total": None,
+                    "reason": "the response has no total or paging fields; completeness unknown"}
+        total = node[total_key]
+        info = {"_data": data, "auto": False, "complete": got >= total, "pages": 1,
+                "returned": got, "total": total}
+        if got < total:
+            info["reason"] = (f"only the first page was returned ({total_key}={total}); "
+                              "request further pages explicitly")
+        return info
     return None
