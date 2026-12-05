@@ -82,10 +82,23 @@ def load_profiles() -> LoadResult:
     problems: list[dict[str, str]] = []
     path = _config_path()
 
-    if path.is_file():
+    # A file that cannot be read is reported like a broken profile: the server still starts
+    # (profiles are loaded at import) and ncp_profiles shows why nothing was loaded.
+    text = None
+    try:
+        if path.is_file():
+            # utf-8-sig: Windows PowerShell 5.1 writes UTF-8 files with a byte order mark.
+            text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        problems.append({"name": "*", "error": f"cannot read {path.name}: not UTF-8 text "
+                                               "(save the file as UTF-8)"})
+    except OSError as exc:
+        problems.append({"name": "*", "error": f"cannot read {path.name}: {type(exc).__name__}"})
+
+    if text is not None:
         parser = configparser.ConfigParser(default_section="__none__", interpolation=None)
         try:
-            parser.read(path, encoding="utf-8")
+            parser.read_string(text, source=path.name)
         except configparser.Error as exc:
             problems.append({"name": "*", "error": f"cannot parse {path.name}: {type(exc).__name__}"})
             parser = configparser.ConfigParser(default_section="__none__")
