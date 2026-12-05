@@ -83,7 +83,10 @@ uv run python scripts/make_docs_spec.py <full spec .json>
 ```
 
 The report on stderr lists, per zone, operations kept per service and pages under a mapped
-node whose URI belongs to no allowlisted service. Read the diff of `ncp_docs.json` before
+node whose URI belongs to no allowlisted service. Lines marked `WARNING` name actions that look wrong
+(an invalid path, a service base left in the action, a path that repeats itself) and parameters
+without a name; both are left out. The script exits with code 1 and writes nothing when the
+full spec has another `format`, lacks a zone of `docmap.NODES`, or yields no operation for one. Read the diff of `ncp_docs.json` before
 committing: it is the change log of the connected APIs. When a service is added to
 `endpoints.py`, add its guide node to `docmap.NODES` for each zone where it has docs.
 

@@ -1,6 +1,6 @@
 [project]
 name = "ncloud-mcp-server"
-version = "0.8.2"
+version = "0.8.3"
 description = "Lightweight MCP server for NAVER Cloud Platform (Ncloud): a few signed generic tools instead of one tool per API."
 readme = "README.md"
 license = "MIT"

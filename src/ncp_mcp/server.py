@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import functools
+import inspect
 import logging
-from typing import Any, Literal
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Any, Literal
 
 import httpx
+import pydantic_core
 from mcp.server.mcpserver import MCPServer
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from . import __version__, docs, guard
 from .client import MAX_RESULT_CHARS, TIMEOUT, CallError, call
 from .config import LoadResult, Profile, load_profiles
 
 MAX_CALLS = 50
-CONCURRENCY = 5
 MIN_ITEM_CHARS = 5_000  # floor per call, so a 50-call request still says something useful
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True)
@@ -47,6 +50,34 @@ mcp = MCPServer(
         "Unsure of an action or its parameters? ncp_search_docs, then ncp_get_doc (offline)."
     ),
 )
+
+
+ToolFn = Callable[..., Awaitable[dict[str, Any]]]
+
+
+def _tool(annotations: ToolAnnotations) -> Callable[[ToolFn], ToolFn]:
+    """Register a tool whose text content is compact JSON.
+
+    The SDK would serialize a returned dict with indent=2. The registered wrapper returns the
+    same JSON without indentation (no other change to the text) and the dict itself as
+    structured content. Annotated[CallToolResult, dict[str, Any]] keeps the output schema of
+    a plain dict return. The module keeps the undecorated function, which returns the dict.
+    """
+
+    def register(fn: ToolFn) -> ToolFn:
+        @functools.wraps(fn)
+        async def tool(*args: Any, **kwargs: Any) -> CallToolResult:
+            out = await fn(*args, **kwargs)
+            text = pydantic_core.to_json(out, fallback=str).decode()
+            return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=out)
+
+        sig = inspect.signature(fn, eval_str=True)
+        tool.__signature__ = sig.replace(  # type: ignore[attr-defined]
+            return_annotation=Annotated[CallToolResult, dict[str, Any]])
+        mcp.tool(annotations=annotations)(tool)
+        return fn
+
+    return register
 
 
 def _pick(profile: str | None, res: LoadResult | None = None) -> Profile:
@@ -96,7 +127,7 @@ async def _run(profile: str | None, **kwargs: Any) -> dict[str, Any]:
         return _unexpected(exc)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool(READ_ONLY)
 async def ncp_profiles(verify: bool = False) -> dict[str, Any]:
     """List usable credential profiles, disabled profiles with the reason, and whether writes are enabled.
 
@@ -134,7 +165,7 @@ async def ncp_profiles(verify: bool = False) -> dict[str, Any]:
     return out
 
 
-@mcp.tool(annotations=DOCS)
+@_tool(DOCS)
 async def ncp_search_docs(
     query: str, zone: Literal["pub", "gov", "fin"] | None = None, service: str | None = None
 ) -> dict[str, Any]:
@@ -156,7 +187,7 @@ async def ncp_search_docs(
         return _unexpected(exc)
 
 
-@mcp.tool(annotations=DOCS)
+@_tool(DOCS)
 async def ncp_get_doc(
     service: str, action: str, zone: Literal["pub", "gov", "fin"] | None = None
 ) -> dict[str, Any]:
@@ -180,14 +211,14 @@ async def ncp_get_doc(
         return _unexpected(exc)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool(READ_ONLY)
 async def ncp_read(
     calls: list[dict[str, Any]], profile: ProfileName | None = None
 ) -> dict[str, Any]:
     """Run 1 to 50 read-only Ncloud API calls (get*/list*/describe*/... or REST GET) with request signing.
 
-    Calls run concurrently (5 at a time) and results keep the input order. Failures are
-    reported per item and do not stop the others.
+    Calls run concurrently (5 requests at a time by default) and results keep the input
+    order. Failures are reported per item and do not stop the others.
 
     Each item of 'calls' takes:
         service: Allowlisted Ncloud service key, e.g. 'vserver', 'vpc', 'vloadbalancer',
@@ -213,7 +244,6 @@ async def ncp_read(
     if len(calls) > MAX_CALLS:
         return {"error": f"at most {MAX_CALLS} calls per request"}
 
-    sem = asyncio.Semaphore(CONCURRENCY)
     # All calls share one result budget, split evenly; a single call gets all of it.
     item_chars = max(MIN_ITEM_CHARS, MAX_RESULT_CHARS // len(calls))
     allowed_keys = {"service", "action", "params", "fields", "profile", "paginate"}
@@ -237,12 +267,12 @@ async def ncp_read(
             if not isinstance(paginate, bool):
                 raise CallError("paginate must be true or false (JSON boolean, not a string)")
             p = _pick(item_profile, res)
-            async with sem:
-                r = await call(
-                    http, p, item["service"], item["action"], "GET",
-                    item.get("params"), None, paginate, item.get("fields"), "read",
-                    max_chars=item_chars,
-                )
+            # In-flight requests are limited in client._send (NCP_MCP_CONCURRENCY).
+            r = await call(
+                http, p, item["service"], item["action"], "GET",
+                item.get("params"), None, paginate, item.get("fields"), "read",
+                max_chars=item_chars,
+            )
         except CallError as exc:
             r = {"error": str(exc)}
         except Exception as exc:  # noqa: BLE001 - one bad item must not fail the others
@@ -287,7 +317,7 @@ async def ncp_write(
 
 
 if guard.write_allowed():
-    mcp.tool(annotations=WRITE)(ncp_write)
+    _tool(WRITE)(ncp_write)
 
 
 def main() -> None:

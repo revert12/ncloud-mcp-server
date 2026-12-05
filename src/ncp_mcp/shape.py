@@ -74,7 +74,9 @@ def cap_result(result: dict[str, Any], limit: int) -> None:
     """Trim result['data'] in place so the whole result stays within ``limit`` characters.
 
     List responses keep as many leading items as fit; anything else is replaced by its
-    JSON text cut to fit. The result then carries 'truncated' with the reason.
+    JSON text cut to fit. The result then carries 'truncated' with the reason. When a list
+    is cut, 'paging.complete' becomes false and 'paging.returned' equals 'truncated.returned'
+    (the items kept).
     """
     if _json_len(result) <= limit:
         return
@@ -85,25 +87,38 @@ def cap_result(result: dict[str, Any], limit: int) -> None:
             "or narrow the query with params (raise NCP_MCP_MAX_RESULT_CHARS to allow more)")
     if node is not None:
         items = node[key]
+        prev = result.get("truncated") or {}
+        paging = result.get("paging") if isinstance(result.get("paging"), dict) else None
+        before = paging.get("returned") if paging else None
+        # Put 'truncated' and the paging fields in place first, so the search below measures
+        # the result exactly as it is returned.
+        trunc = {"returned": len(items), "total": prev.get("total", len(items)),
+                 "reason": hint.format(limit=limit)}
+        result["truncated"] = trunc
+        if paging is not None:
+            paging["complete"] = False
+
+        def keep(n: int) -> None:
+            node[key] = items[:n]
+            trunc["returned"] = n
+            if paging is not None and "returned" in paging:
+                paging["returned"] = n
+
         lo, hi = 0, len(items)
         while lo < hi:  # largest n whose result still fits
             mid = (lo + hi + 1) // 2
-            node[key] = items[:mid]
+            keep(mid)
             if _json_len(result) <= limit:
                 lo = mid
             else:
                 hi = mid - 1
-        node[key] = items[:lo]
-        prev = result.get("truncated") or {}
-        result["truncated"] = {
-            "returned": lo,
-            "total": prev.get("total", len(items)),
-            "reason": hint.format(limit=limit),
-        }
-        if "paging" in result:
-            result["paging"]["complete"] = False
+        keep(lo)
         if _json_len(result) <= limit:
             return
+        # Not even an empty list fits: fall back to cut text of the whole data.
+        node[key] = items
+        if paging is not None and "returned" in paging:
+            paging["returned"] = before
     result["truncated"] = {"returned": None, "total": None,
                            "reason": hint.format(limit=limit) + "; data is cut JSON text"}
     text = json.dumps(data, ensure_ascii=False, default=str)
