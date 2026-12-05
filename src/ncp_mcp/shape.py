@@ -1,8 +1,8 @@
 """Result shaping without network access: list detection, `fields` projection, size capping.
 
 client.py uses these on API responses: find_page / find_rest_page / find_list locate the
-response's list (for paging and `fields`), project keeps the requested columns, and
-cap_result trims a result to a character budget.
+response's list (for paging and `fields`), project keeps the requested columns (to_table
+returns them as columns and rows), and cap_result trims a result to a character budget.
 """
 
 from __future__ import annotations
@@ -66,22 +66,36 @@ def project(items: list, fields: list[str]) -> list:
     ]
 
 
+def to_table(items: list, fields: list[str]) -> dict[str, list]:
+    """``fields`` as columns and one row of values per item: {"columns": [...], "rows": [[...]]}.
+
+    Values are picked as in ``project``; an item that is not an object is kept as its own row.
+    """
+    return {
+        "columns": list(fields),
+        "rows": [[_pick_field(it, f) for f in fields] if isinstance(it, dict) else it
+                 for it in items],
+    }
+
+
 def _json_len(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, default=str))
 
 
-def cap_result(result: dict[str, Any], limit: int) -> None:
+def cap_result(result: dict[str, Any], limit: int,
+               target: tuple[dict, str] | None = None) -> None:
     """Trim result['data'] in place so the whole result stays within ``limit`` characters.
 
     List responses keep as many leading items as fit; anything else is replaced by its
     JSON text cut to fit. The result then carries 'truncated' with the reason. When a list
     is cut, 'paging.complete' becomes false and 'paging.returned' equals 'truncated.returned'
-    (the items kept).
+    (the items kept). ``target`` names the list to trim as (node, key) inside result['data'],
+    e.g. a table's rows; by default it is the response's one list (find_list).
     """
     if _json_len(result) <= limit:
         return
     data = result.get("data")
-    node, key = find_list(data) or (None, None)
+    node, key = target or find_list(data) or (None, None)
 
     hint = ("result exceeded {limit} characters; request fewer columns with 'fields' "
             "or narrow the query with params (raise NCP_MCP_MAX_RESULT_CHARS to allow more)")

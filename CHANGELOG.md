@@ -7,6 +7,42 @@ your configuration. Those entries are marked **Breaking**.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-05
+
+### Changed
+- **Breaking:** `ncp_read` results are shorter: metadata that repeated in every result is
+  given once or left out. The API's response body (`data`) is unchanged, `requestId` and
+  `returnCode` included. Measured on `server.mcp.call_tool` with a fake gateway: ten
+  `getRegionList` calls in one request went from 5,325 to 3,742 characters (−30%; the
+  metadata outside `data` from 2,435 to 852, −65%). If you read these results with your own
+  code, move the fields as follows:
+
+  | 0.8.3 | 0.9.0 |
+  |---|---|
+  | `results[i].profile`, `results[i].zone` | Top-level `profile`, `zone` when every result that has one shares it; otherwise still on each result |
+  | `results[i].request` = `GET https://<host>/<path>` | `results[i].request` = `GET /<path>` and `host` (top level when shared by all results, otherwise on each result) |
+  | `results[i].read_only` (always `true`) | Removed |
+  | `results[i].pages` | Removed; `paging.pages` gives the number of pages when `paging` is present |
+  | `results[i].paging` when the first response held the whole list (`auto: false`, `complete: true`, `pages: 1`) | Removed. `paging` stays whenever pages were fetched automatically, or the list is incomplete (`complete: false`) or of unknown completeness (`complete: null`) |
+  | `results[i].truncated` | Unchanged |
+
+  A result that failed before a request was sent (for example an unknown profile) has no
+  `profile`, `zone` or `host`, and is not counted when deciding what goes to the top.
+- **Breaking:** `ncp_write` results no longer carry `pages` (always 1), and a credential read
+  sent through `ncp_write` drops `paging` under the same rule as above. `request` stays the
+  full URL and `read_only` stays, because a write result is single and is what gets reviewed.
+
+### Added
+- `ncp_read` calls take `"table": true` together with `fields`: the list comes back as
+  `{"columns": [...], "rows": [[...], ...]}`, one row per item in column order, instead of
+  one object per item. The default is still a list of objects. `table` without `fields` is
+  rejected before any request (`table=true needs 'fields'`). The result size limit trims rows
+  like items: `truncated.returned` and `paging.returned` give the rows kept. Measured: 40
+  servers with four fields went from 4,347 to 1,872 characters (−57%).
+- The `ncp_read` description and the server instructions mention `table` and the result
+  shape. The tool definitions grew by 232 characters and the instructions by 34. The tool
+  input schema is unchanged (`calls` items are free-form objects).
+
 ## [0.8.3] - 2026-12-05
 
 ### Fixed
@@ -275,7 +311,8 @@ No git tag exists for this version.
 - Automatic paging and a gateway host allowlist.
 - gitleaks pre-commit hook and GitHub Actions (gitleaks, pytest).
 
-[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.0...v0.8.1

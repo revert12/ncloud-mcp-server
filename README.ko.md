@@ -29,6 +29,10 @@ ncp_get_doc(service="vserver", action="getServerInstanceList")
 ncp_read(calls=[{"service": "vserver", "action": "getServerInstanceList", "params": {"regionCode": "KR"},
                  "fields": ["serverName", "serverInstanceStatus.code", "privateIp"]}])
 
+// 같은 필드를 표로: 목록이 {"columns": [...], "rows": [["web-1", "RUN", "10.0.0.5"], ...]}로 바뀜
+ncp_read(calls=[{"service": "vserver", "action": "getServerInstanceList",
+                 "fields": ["serverName", "serverInstanceStatus.code", "privateIp"], "table": true}])
+
 // 서브계정 목록 (REST 형식 서비스)
 ncp_read(calls=[{"service": "subaccount", "action": "/sub-accounts"}])
 
@@ -74,7 +78,7 @@ Python 3.10 이상, [uv](https://docs.astral.sh/uv/) 필요.
 **Claude Code** — 명령 한 줄로 등록합니다.
 
 ```sh
-claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.8.3
+claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.0
 ```
 
 `--scope`로 등록 위치를 고릅니다.
@@ -92,13 +96,13 @@ claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.8.3
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.8.3"]
+      "args": ["ncloud-mcp-server@0.9.0"]
     }
   }
 }
 ```
 
-버전을 고정(`@0.8.3`)해 쓰는 것을 권장합니다. 패키지는 [PyPI](https://pypi.org/project/ncloud-mcp-server/)에 올라 있습니다.
+버전을 고정(`@0.9.0`)해 쓰는 것을 권장합니다. 패키지는 [PyPI](https://pypi.org/project/ncloud-mcp-server/)에 올라 있습니다.
 
 ## 자격증명
 
