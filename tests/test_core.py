@@ -150,6 +150,50 @@ def test_load_profiles_reports_problems(tmp_path, monkeypatch):
     assert [p["name"] for p in res.problems] == ["DEFAULT"]
 
 
+_PROFILE = "[a-pub]\nncloud_access_key_id = AK\nncloud_secret_access_key = SK\nncloud_zone = pub\n"
+
+
+def _load(monkeypatch, cfg):
+    from ncp_mcp.config import load_profiles
+
+    monkeypatch.setenv("NCP_MCP_CONFIG", str(cfg))
+    for v in ("NCLOUD_ACCESS_KEY", "NCLOUD_SECRET_KEY", "NCLOUD_ZONE"):
+        monkeypatch.delenv(v, raising=False)
+    return load_profiles()
+
+
+def test_load_profiles_accepts_a_byte_order_mark(tmp_path, monkeypatch):
+    # Windows PowerShell 5.1 "Out-File -Encoding utf8" writes one.
+    cfg = tmp_path / "configure"
+    cfg.write_bytes(b"\xef\xbb\xbf" + _PROFILE.encode("utf-8"))
+    res = _load(monkeypatch, cfg)
+    assert list(res.profiles) == ["a-pub"] and res.problems == []
+
+
+def test_load_profiles_reports_a_file_that_is_not_utf8(tmp_path, monkeypatch):
+    cfg = tmp_path / "configure"
+    cfg.write_bytes("# 한글 주석\n".encode("cp949") + _PROFILE.encode("utf-8"))
+    res = _load(monkeypatch, cfg)
+    assert res.profiles == {}
+    assert res.problems == [
+        {"name": "*", "error": "cannot read configure: not UTF-8 text (save the file as UTF-8)"}]
+
+
+def test_load_profiles_reports_a_file_that_cannot_be_opened(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    cfg = tmp_path / "configure"
+    cfg.write_text(_PROFILE, encoding="utf-8")
+
+    def denied(self, *a, **k):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "read_text", denied)
+    res = _load(monkeypatch, cfg)
+    assert res.profiles == {}
+    assert res.problems == [{"name": "*", "error": "cannot read configure: PermissionError"}]
+
+
 def test_project_fields():
     items = [{"serverName": "a", "status": {"code": "RUN", "codeName": "x"}, "ip": "1"}]
     assert project(items, ["serverName", "status.code", "missing"]) == [

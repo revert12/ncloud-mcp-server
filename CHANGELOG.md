@@ -7,6 +7,18 @@ your configuration. Those entries are marked **Breaking**.
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-05
+
+### Fixed
+- A `~/.ncloud/configure` file that starts with a UTF-8 byte order mark is read normally.
+  Windows PowerShell 5.1 writes one (`Out-File -Encoding utf8`), and every profile in such a
+  file was disabled with `cannot parse configure: MissingSectionHeaderError`.
+- A credentials file that is not UTF-8 text, or that cannot be opened, no longer stops the
+  server from starting. `ncp_profiles` reports it under `disabled`
+  (`cannot read configure: not UTF-8 text (save the file as UTF-8)`), and profiles from
+  environment variables still load. A file that could not be opened was previously ignored
+  without a message.
+
 ## [0.8.1] - 2026-12-05
 
 ### Changed
@@ -212,7 +224,8 @@ No git tag exists for this version.
 - Automatic paging and a gateway host allowlist.
 - gitleaks pre-commit hook and GitHub Actions (gitleaks, pytest).
 
-[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.6.0...v0.7.0

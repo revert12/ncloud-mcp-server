@@ -81,7 +81,7 @@ Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/).
 **Claude Code**: register it with one command.
 
 ```sh
-claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.8.1
+claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.8.2
 ```
 
 `--scope` picks where it is registered.
@@ -99,13 +99,13 @@ Check with `claude mcp list`; remove with `claude mcp remove ncloud`.
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.8.1"]
+      "args": ["ncloud-mcp-server@0.8.2"]
     }
   }
 }
 ```
 
-Pinning a version (`@0.8.1`) is recommended. The package is published on [PyPI](https://pypi.org/project/ncloud-mcp-server/).
+Pinning a version (`@0.8.2`) is recommended. The package is published on [PyPI](https://pypi.org/project/ncloud-mcp-server/).
 
 ## Credentials
 
