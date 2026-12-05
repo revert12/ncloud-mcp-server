@@ -1,8 +1,9 @@
-from ncp_mcp import endpoints, guard
-from ncp_mcp.client import _build_path, _find_page, flatten_params, CallError
-from ncp_mcp.signer import make_signature
-
 import pytest
+
+from ncp_mcp import endpoints, guard
+from ncp_mcp.client import CallError, _build_path, flatten_params
+from ncp_mcp.shape import find_page, project
+from ncp_mcp.signer import make_signature
 
 
 def test_signature_is_deterministic():
@@ -150,8 +151,6 @@ def test_load_profiles_reports_problems(tmp_path, monkeypatch):
 
 
 def test_project_fields():
-    from ncp_mcp.client import project
-
     items = [{"serverName": "a", "status": {"code": "RUN", "codeName": "x"}, "ip": "1"}]
     assert project(items, ["serverName", "status.code", "missing"]) == [
         {"serverName": "a", "status.code": "RUN", "missing": None}
@@ -160,5 +159,5 @@ def test_project_fields():
 
 def test_find_page():
     data = {"getXListResponse": {"totalRows": 3, "returnCode": "0", "xList": [1, 2]}}
-    node, key, total = _find_page(data)
+    _node, key, total = find_page(data)
     assert key == "xList" and total == 3
