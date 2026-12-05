@@ -25,7 +25,7 @@ import httpx
 
 from . import docs, endpoints, guard
 from .config import Profile
-from .shape import cap_result, find_list, find_page, find_rest_page, project
+from .shape import cap_result, find_list, find_page, find_rest_page, project, to_table
 from .signer import signed_headers
 
 
@@ -217,12 +217,23 @@ async def call(
     fields: list[str] | None = None,
     mode: str = "read",
     max_chars: int | None = None,
+    table: bool = False,
 ) -> dict[str, Any]:
+    """Run one signed call and shape its result.
+
+    Read mode gives 'host' and 'request' as 'METHOD /path' (ncp_read lifts a host shared by
+    all its results to the top); write mode keeps 'request' as the full URL and 'read_only'.
+    'paging' is left out when the first response held the whole list (it says nothing then).
+    """
     if not isinstance(service, str) or not isinstance(method, str):
         raise CallError("service and method must be strings")
     _check_inputs(params, fields, body)
     if not isinstance(paginate, bool):
         raise CallError("paginate must be true or false")
+    if not isinstance(table, bool):
+        raise CallError("table must be true or false (JSON boolean, not a string)")
+    if table and not fields:
+        raise CallError("table=true needs 'fields': they are the table's columns")
     for key, lowest in PAGING_PARAMS.items():
         if params and key in params:
             _int_param(params, key, lowest)
@@ -281,13 +292,17 @@ async def call(
     status, data, attempts = await _send(
         http, profile, host, method, path, flatten_params(params), body, retry=read_only
     )
-    result: dict[str, Any] = {
-        "profile": profile.name,
-        "zone": profile.zone,
-        "request": f"{method} https://{host}{path}",
-        "status": status,
-        "read_only": read_only,
-    }
+    result: dict[str, Any] = {"profile": profile.name, "zone": profile.zone}
+    if mode == "write":
+        # One result per write: keep the full URL in one string and the read/write class
+        # (true for a credential read allowed through NCP_WRITE_ALLOWLIST).
+        result["request"] = f"{method} https://{host}{path}"
+        result["status"] = status
+        result["read_only"] = read_only
+    else:
+        result["host"] = host
+        result["request"] = f"{method} {path}"
+        result["status"] = status
     if attempts > 1:
         result["attempts"] = attempts
     if status >= 400:
@@ -306,18 +321,26 @@ async def call(
         result["paging"] = paging
         if paging["complete"] is False:
             result["truncated"] = {k: paging.get(k) for k in ("returned", "total", "reason")}
-    result["pages"] = paging["pages"] if paging else 1
 
+    rows: tuple[dict, str] | None = None
     if fields:
-        target = find_list(data)
-        if target:
-            node, list_key = target
-            node[list_key] = project(node[list_key], fields)
+        found = find_list(data)
+        if found:
+            node, list_key = found
+            if table:
+                node[list_key] = to_table(node[list_key], fields)
+                rows = (node[list_key], "rows")
+            else:
+                node[list_key] = project(node[list_key], fields)
         else:
-            result["fields_note"] = ("fields ignored: the response has no single list to filter "
-                                     "(data is returned whole)")
+            result["fields_note"] = (f"fields{' and table' if table else ''} ignored: the response "
+                                     "has no single list to filter (data is returned whole)")
     result["data"] = data
-    cap_result(result, max_chars or MAX_RESULT_CHARS)
+    # Measured with 'paging' still in place, so trimming sees the fields it may set.
+    cap_result(result, max_chars or MAX_RESULT_CHARS, rows)
+    p = result.get("paging")
+    if p and p["complete"] is True and not p["auto"]:
+        del result["paging"]  # whole list in the first response: one page, nothing to report
     return result
 
 

@@ -28,6 +28,10 @@ ncp_get_doc(service="vserver", action="getServerInstanceList")
 ncp_read(calls=[{"service": "vserver", "action": "getServerInstanceList", "params": {"regionCode": "KR"},
                  "fields": ["serverName", "serverInstanceStatus.code", "privateIp"]}])
 
+// The same fields as a table: the list becomes {"columns": [...], "rows": [["web-1", "RUN", "10.0.0.5"], ...]}
+ncp_read(calls=[{"service": "vserver", "action": "getServerInstanceList",
+                 "fields": ["serverName", "serverInstanceStatus.code", "privateIp"], "table": true}])
+
 // Sub accounts (REST-style service)
 ncp_read(calls=[{"service": "subaccount", "action": "/sub-accounts"}])
 
@@ -81,7 +85,7 @@ Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/).
 **Claude Code**: register it with one command.
 
 ```sh
-claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.8.3
+claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.0
 ```
 
 `--scope` picks where it is registered.
@@ -99,13 +103,13 @@ Check with `claude mcp list`; remove with `claude mcp remove ncloud`.
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.8.3"]
+      "args": ["ncloud-mcp-server@0.9.0"]
     }
   }
 }
 ```
 
-Pinning a version (`@0.8.3`) is recommended. The package is published on [PyPI](https://pypi.org/project/ncloud-mcp-server/).
+Pinning a version (`@0.9.0`) is recommended. The package is published on [PyPI](https://pypi.org/project/ncloud-mcp-server/).
 
 ## Credentials
 

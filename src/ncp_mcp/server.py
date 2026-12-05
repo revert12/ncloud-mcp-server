@@ -46,7 +46,8 @@ mcp = MCPServer(
         "is added automatically. List parameters are passed as JSON arrays and are "
         "expanded to name.1, name.2. ncp_read runs 1-50 read-only calls at once. "
         "ncp_write exists only when the server is started with NCP_ALLOW_WRITE=true. "
-        "Use 'fields' to keep only the columns you need from large list responses. "
+        "Use 'fields' to keep only the columns you need from large list responses "
+        "(add table=true for columns/rows). "
         "Unsure of an action or its parameters? ncp_search_docs, then ncp_get_doc (offline)."
     ),
 )
@@ -229,9 +230,14 @@ async def ncp_read(
             Do not pass pageNo/page unless you want one specific page.
         fields (optional): Keep only these keys in each list item (dot paths allowed,
             e.g. ['serverName', 'serverInstanceStatus.code']).
+        table (optional, default false): With fields, return the list as
+            {"columns": [...], "rows": [[...], ...]}.
         paginate (optional, default true): Fetch every page when the first response is
-            incomplete. The result's 'paging.complete' says whether the list is complete.
+            incomplete.
         profile (optional): Overrides the top-level profile for this item.
+
+    profile, zone and host shared by all results are given once at the top. A list is
+    incomplete when the result has 'truncated' or 'paging.complete' false (null: unknown).
 
     Args:
         calls: The calls to run, e.g.
@@ -246,7 +252,7 @@ async def ncp_read(
 
     # All calls share one result budget, split evenly; a single call gets all of it.
     item_chars = max(MIN_ITEM_CHARS, MAX_RESULT_CHARS // len(calls))
-    allowed_keys = {"service", "action", "params", "fields", "profile", "paginate"}
+    allowed_keys = {"service", "action", "params", "fields", "profile", "paginate", "table"}
     # Read the config once so every call in the request sees the same profiles.
     try:
         res = load_profiles()
@@ -271,7 +277,7 @@ async def ncp_read(
             r = await call(
                 http, p, item["service"], item["action"], "GET",
                 item.get("params"), None, paginate, item.get("fields"), "read",
-                max_chars=item_chars,
+                max_chars=item_chars, table=item.get("table", False),
             )
         except CallError as exc:
             r = {"error": str(exc)}
@@ -282,7 +288,17 @@ async def ncp_read(
     async with _http() as http:
         results = await asyncio.gather(*(one(http, i, c) for i, c in enumerate(calls)))
     failed = sum(1 for r in results if "error" in r)
-    return {"count": len(results), "failed": failed, "results": list(results)}
+    out: dict[str, Any] = {"count": len(results), "failed": failed}
+    # A value every result that carries it shares is given once, at the top. Results without
+    # it (rejected before sending) never used one. Differing values stay on each result.
+    for key in ("profile", "zone", "host"):
+        values = {r[key] for r in results if key in r}
+        if len(values) == 1:
+            out[key] = values.pop()
+            for r in results:
+                r.pop(key, None)
+    out["results"] = list(results)
+    return out
 
 
 async def ncp_write(
