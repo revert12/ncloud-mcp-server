@@ -8,6 +8,8 @@ So: call once without pageNo; if fewer items than totalRows came back, fetch aga
 page by page (pageNo=1..N) until a short/empty page, and report whether the result
 is complete. REST services that answer {items, hasNext, page} (Sub Account v1, page
 is 0-based) are followed with page=1..N while hasNext is true.
+
+List detection, `fields` projection and result size capping live in shape.py.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import httpx
 
 from . import docs, endpoints, guard
 from .config import Profile
+from .shape import cap_result, find_list, find_page, find_rest_page, project
 from .signer import signed_headers
 
 
@@ -102,61 +105,6 @@ def _build_path(base: str, action: str) -> str:
     if not action.startswith("/"):
         action = "/" + action
     return base.rstrip("/") + action
-
-
-def _find_page(data: Any) -> tuple[dict, str, int] | None:
-    """Locate {totalRows, <x>List} inside a shared-gateway response."""
-    if not isinstance(data, dict):
-        return None
-    candidates = [data] + [v for v in data.values() if isinstance(v, dict)]
-    for node in candidates:
-        total = node.get("totalRows")
-        if not isinstance(total, int):
-            continue
-        lists = [k for k, v in node.items() if isinstance(v, list)]
-        if len(lists) == 1:
-            return node, lists[0], total
-    return None
-
-
-def _find_rest_page(data: Any) -> bool:
-    """Sub Account v1 style: {items: [...], hasNext: bool, page: int}."""
-    return (
-        isinstance(data, dict)
-        and isinstance(data.get("items"), list)
-        and isinstance(data.get("hasNext"), bool)
-    )
-
-
-def _find_list(data: Any) -> tuple[dict, str] | None:
-    """The response's one list: a paging shape above, else the only list at the top level or
-    one level down ({"clusters": [...]}, {"result": {"total": 0, "repository": [...]}})."""
-    page = _find_page(data)
-    if page:
-        return page[0], page[1]
-    if _find_rest_page(data):
-        return data, "items"
-    if not isinstance(data, dict):
-        return None
-    found = [(node, k) for node in [data, *(v for v in data.values() if isinstance(v, dict))]
-             for k, v in node.items() if isinstance(v, list)]
-    return found[0] if len(found) == 1 else None
-
-
-def _pick_field(item: Any, path: str) -> Any:
-    cur = item
-    for part in path.split("."):
-        if not isinstance(cur, dict) or part not in cur:
-            return None
-        cur = cur[part]
-    return cur
-
-
-def project(items: list, fields: list[str]) -> list:
-    """Keep only ``fields`` (dot paths allowed, e.g. 'serverInstanceStatus.code')."""
-    return [
-        {f: _pick_field(it, f) for f in fields} if isinstance(it, dict) else it for it in items
-    ]
 
 
 def _retry_after(resp: httpx.Response | None, attempt: int) -> float:
@@ -244,77 +192,6 @@ def _int_param(params: dict[str, Any], key: str, lowest: int = 1) -> int | None:
     if n < lowest:
         raise error
     return n
-
-
-def _json_len(value: Any) -> int:
-    return len(json.dumps(value, ensure_ascii=False, default=str))
-
-
-def _cap_result(result: dict[str, Any], limit: int) -> None:
-    """Trim result['data'] in place so the whole result stays within ``limit`` characters.
-
-    List responses keep as many leading items as fit; anything else is replaced by its
-    JSON text cut to fit. The result then carries 'truncated' with the reason.
-    """
-    if _json_len(result) <= limit:
-        return
-    data = result.get("data")
-    node, key = _find_list(data) or (None, None)
-
-    hint = ("result exceeded {limit} characters; request fewer columns with 'fields' "
-            "or narrow the query with params (raise NCP_MCP_MAX_RESULT_CHARS to allow more)")
-    if node is not None:
-        items = node[key]
-        lo, hi = 0, len(items)
-        while lo < hi:  # largest n whose result still fits
-            mid = (lo + hi + 1) // 2
-            node[key] = items[:mid]
-            if _json_len(result) <= limit:
-                lo = mid
-            else:
-                hi = mid - 1
-        node[key] = items[:lo]
-        prev = result.get("truncated") or {}
-        result["truncated"] = {
-            "returned": lo,
-            "total": prev.get("total", len(items)),
-            "reason": hint.format(limit=limit),
-        }
-        if "paging" in result:
-            result["paging"]["complete"] = False
-        if _json_len(result) <= limit:
-            return
-    result["truncated"] = {"returned": None, "total": None,
-                           "reason": hint.format(limit=limit) + "; data is cut JSON text"}
-    text = json.dumps(data, ensure_ascii=False, default=str)
-    lo, hi = 0, len(text)
-    while lo < hi:  # longest prefix that fits once re-encoded (quotes get escaped)
-        mid = (lo + hi + 1) // 2
-        result["data"] = text[:mid]
-        if _json_len(result) <= limit:
-            lo = mid
-        else:
-            hi = mid - 1
-    result["data"] = text[:lo]
-
-
-def _doc_hint(zone: str, service: str, action: str) -> str | None:
-    """For a 400/404: point to the documented operation, or to similar ones (offline spec)."""
-    try:
-        docs.get(service, action, zone)
-        return (f"the guide documents this action: ncp_get_doc service={service} "
-                f"action={action} zone={zone} shows its required parameters")
-    except docs.DocsError:
-        pass
-    try:
-        found = docs.search(action, zone, service)["results"][:3]
-    except docs.DocsError:
-        return None
-    if not found:
-        zones = docs._undocumented(service, zone)
-        return docs._undocumented_msg(service, zones) if zones else None
-    names = ", ".join(f"{r['method']} {r['action']}" for r in found)
-    return f"no guide operation '{action}' for {service} in {zone}. Similar: {names} (see ncp_get_doc)"
 
 
 def _check_inputs(params: Any, fields: Any, body: Any) -> None:
@@ -416,7 +293,7 @@ async def call(
     if status >= 400:
         result["error"] = data
         if status in (400, 404):
-            hint = _doc_hint(profile.zone, service, rel)
+            hint = docs.hint(profile.zone, service, rel)
             if hint:
                 result["hint"] = hint
         return result
@@ -432,7 +309,7 @@ async def call(
     result["pages"] = paging["pages"] if paging else 1
 
     if fields:
-        target = _find_list(data)
+        target = find_list(data)
         if target:
             node, list_key = target
             node[list_key] = project(node[list_key], fields)
@@ -440,7 +317,7 @@ async def call(
             result["fields_note"] = ("fields ignored: the response has no single list to filter "
                                      "(data is returned whole)")
     result["data"] = data
-    _cap_result(result, max_chars or MAX_RESULT_CHARS)
+    cap_result(result, max_chars or MAX_RESULT_CHARS)
     return result
 
 
@@ -455,7 +332,7 @@ async def _paginate(
     paginate: bool,
 ) -> dict[str, Any] | None:
     """Return paging info (+ '_data' with merged items) or None when not a list response."""
-    page = _find_page(data)
+    page = find_page(data)
     if page:
         node, list_key, total = page
         got = len(node[list_key])
@@ -482,7 +359,7 @@ async def _paginate(
             if st >= 400:
                 reason = f"page {page_no} failed with HTTP {st}"
                 break
-            nxt = _find_page(more)
+            nxt = find_page(more)
             chunk = nxt[0][nxt[1]] if nxt else []
             items.extend(chunk)
             if len(chunk) < size or len(items) >= total:
@@ -496,7 +373,7 @@ async def _paginate(
         return {"_data": data, "auto": True, "complete": reason is None, "pages": pages,
                 "returned": len(items), "total": total, **({"reason": reason} if reason else {})}
 
-    if _find_rest_page(data):
+    if find_rest_page(data):
         items = list(data["items"])
         total = data.get("totalItems") if isinstance(data.get("totalItems"), int) else None
         if "page" in params:
@@ -515,7 +392,7 @@ async def _paginate(
             q = dict(params, page=page_no, size=size)
             st, more, _ = await _send(http, profile, host, method, path, flatten_params(q), None, retry=True)
             pages += 1
-            if st >= 400 or not _find_rest_page(more):
+            if st >= 400 or not find_rest_page(more):
                 reason = f"page {page_no} failed with HTTP {st}"
                 break
             items.extend(more["items"])
@@ -533,7 +410,7 @@ async def _paginate(
     # Other list shapes (government Sub Account v2: totalElements; sourcecommit:
     # {"result": {"total", "repository"}}; vnks: {"clusters"}) are not followed automatically.
     # An incomplete first page is reported, and a list without a total says completeness is unknown.
-    found = _find_list(data)
+    found = find_list(data)
     if found:
         node, key = found
         got = len(node[key])

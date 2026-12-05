@@ -3,6 +3,7 @@
 The spec holds facts only: method, action and parameter names / types / required /
 allowed values / defaults of every guide operation the allowlisted services can call.
 Nothing here touches the network. Each result links to the guide page for the description.
+Public: search, get, and hint (the doc pointer client.py adds to 400/404 results).
 """
 
 from __future__ import annotations
@@ -352,3 +353,22 @@ def get(service: str, action: str, zone: str | None = None) -> dict[str, Any]:
         pages = groups.setdefault(_render(d), {})
         pages[d["zone"]] = f"https://{GUIDE_HOST[d['zone']]}/docs/{d['slug']}"
     return {"docs": [{"zones": sorted(pages), "guide": pages, "text": text} for text, pages in groups.items()]}
+
+
+def hint(zone: str, service: str, action: str) -> str | None:
+    """For a 400/404 API answer: point to the documented operation, or to similar ones."""
+    try:
+        get(service, action, zone)
+        return (f"the guide documents this action: ncp_get_doc service={service} "
+                f"action={action} zone={zone} shows its required parameters")
+    except DocsError:
+        pass
+    try:
+        found = search(action, zone, service)["results"][:3]
+    except DocsError:
+        return None
+    if not found:
+        zones = _undocumented(service, zone)
+        return _undocumented_msg(service, zones) if zones else None
+    names = ", ".join(f"{r['method']} {r['action']}" for r in found)
+    return f"no guide operation '{action}' for {service} in {zone}. Similar: {names} (see ncp_get_doc)"

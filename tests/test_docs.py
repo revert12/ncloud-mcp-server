@@ -216,6 +216,17 @@ def test_allowed_but_undocumented_service_says_so(service):
         docs.get("nosuchservice", "x")
 
 
+def test_hint_for_failed_calls():
+    assert docs.hint("pub", "vserver", "getServerInstanceList") == (
+        "the guide documents this action: ncp_get_doc service=vserver "
+        "action=getServerInstanceList zone=pub shows its required parameters")
+    assert docs.hint("pub", "vserver", "/getServerInstance").startswith(
+        "no guide operation '/getServerInstance' for vserver in pub. "
+        "Similar: GET|POST /getServerInstanceList, ")
+    assert "official Ncloud SDK" in docs.hint("pub", "clouddb", "getAnything")
+    assert docs.hint("pub", "nosuchservice", "getAnything") is None
+
+
 def test_unsplittable_params_render_one_line(monkeypatch):
     d = _doc("fin", "vredis", "/getCloudRedisTargetVpcList", ["GET", "POST"], "getCloudRedisTargetVpcList")
     d["params"] = None

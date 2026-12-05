@@ -7,6 +7,14 @@ your configuration. Those entries are marked **Breaking**.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-05
+
+### Changed
+- Internal restructuring only, no behavior change: result shaping (list detection, `fields`
+  projection, result size capping) moved from `client.py` to the new module `ncp_mcp.shape`,
+  and the 400/404 doc hint is now the public function `docs.hint` instead of client code
+  that used private `docs` helpers.
+
 ## [0.8.0] - 2026-12-02
 
 ### Added
@@ -204,7 +212,8 @@ No git tag exists for this version.
 - Automatic paging and a gateway host allowlist.
 - gitleaks pre-commit hook and GitHub Actions (gitleaks, pytest).
 
-[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.5.0...v0.6.0

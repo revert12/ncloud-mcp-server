@@ -1,0 +1,118 @@
+"""Result shaping without network access: list detection, `fields` projection, size capping.
+
+client.py uses these on API responses: find_page / find_rest_page / find_list locate the
+response's list (for paging and `fields`), project keeps the requested columns, and
+cap_result trims a result to a character budget.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+
+def find_page(data: Any) -> tuple[dict, str, int] | None:
+    """Locate {totalRows, <x>List} inside a shared-gateway response."""
+    if not isinstance(data, dict):
+        return None
+    candidates = [data] + [v for v in data.values() if isinstance(v, dict)]
+    for node in candidates:
+        total = node.get("totalRows")
+        if not isinstance(total, int):
+            continue
+        lists = [k for k, v in node.items() if isinstance(v, list)]
+        if len(lists) == 1:
+            return node, lists[0], total
+    return None
+
+
+def find_rest_page(data: Any) -> bool:
+    """Sub Account v1 style: {items: [...], hasNext: bool, page: int}."""
+    return (
+        isinstance(data, dict)
+        and isinstance(data.get("items"), list)
+        and isinstance(data.get("hasNext"), bool)
+    )
+
+
+def find_list(data: Any) -> tuple[dict, str] | None:
+    """The response's one list: a paging shape above, else the only list at the top level or
+    one level down ({"clusters": [...]}, {"result": {"total": 0, "repository": [...]}})."""
+    page = find_page(data)
+    if page:
+        return page[0], page[1]
+    if find_rest_page(data):
+        return data, "items"
+    if not isinstance(data, dict):
+        return None
+    found = [(node, k) for node in [data, *(v for v in data.values() if isinstance(v, dict))]
+             for k, v in node.items() if isinstance(v, list)]
+    return found[0] if len(found) == 1 else None
+
+
+def _pick_field(item: Any, path: str) -> Any:
+    cur = item
+    for part in path.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return None
+        cur = cur[part]
+    return cur
+
+
+def project(items: list, fields: list[str]) -> list:
+    """Keep only ``fields`` (dot paths allowed, e.g. 'serverInstanceStatus.code')."""
+    return [
+        {f: _pick_field(it, f) for f in fields} if isinstance(it, dict) else it for it in items
+    ]
+
+
+def _json_len(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, default=str))
+
+
+def cap_result(result: dict[str, Any], limit: int) -> None:
+    """Trim result['data'] in place so the whole result stays within ``limit`` characters.
+
+    List responses keep as many leading items as fit; anything else is replaced by its
+    JSON text cut to fit. The result then carries 'truncated' with the reason.
+    """
+    if _json_len(result) <= limit:
+        return
+    data = result.get("data")
+    node, key = find_list(data) or (None, None)
+
+    hint = ("result exceeded {limit} characters; request fewer columns with 'fields' "
+            "or narrow the query with params (raise NCP_MCP_MAX_RESULT_CHARS to allow more)")
+    if node is not None:
+        items = node[key]
+        lo, hi = 0, len(items)
+        while lo < hi:  # largest n whose result still fits
+            mid = (lo + hi + 1) // 2
+            node[key] = items[:mid]
+            if _json_len(result) <= limit:
+                lo = mid
+            else:
+                hi = mid - 1
+        node[key] = items[:lo]
+        prev = result.get("truncated") or {}
+        result["truncated"] = {
+            "returned": lo,
+            "total": prev.get("total", len(items)),
+            "reason": hint.format(limit=limit),
+        }
+        if "paging" in result:
+            result["paging"]["complete"] = False
+        if _json_len(result) <= limit:
+            return
+    result["truncated"] = {"returned": None, "total": None,
+                           "reason": hint.format(limit=limit) + "; data is cut JSON text"}
+    text = json.dumps(data, ensure_ascii=False, default=str)
+    lo, hi = 0, len(text)
+    while lo < hi:  # longest prefix that fits once re-encoded (quotes get escaped)
+        mid = (lo + hi + 1) // 2
+        result["data"] = text[:mid]
+        if _json_len(result) <= limit:
+            lo = mid
+        else:
+            hi = mid - 1
+    result["data"] = text[:lo]
