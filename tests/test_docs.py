@@ -1,6 +1,7 @@
 """ncp_search_docs / ncp_get_doc over a small fake spec, and over the packaged one."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -34,6 +35,9 @@ FAKE = (
     ]),
     _doc("pub", "subaccount", "/sub-accounts", ["GET"], "서브 계정 목록 조회"),
 )
+
+
+_REAL_DOCS = docs._docs  # the loader itself; fake_spec replaces it in most tests
 
 
 @pytest.fixture(autouse=True)
@@ -264,3 +268,151 @@ def test_gov_classic_server_points_to_the_public_guide(monkeypatch):
     monkeypatch.setattr(docs, "_docs", lambda: (op,))
     with pytest.raises(docs.DocsError, match="zone='pub'"):
         docs.get("server", "getAccessControlGroupList", "gov")
+
+
+# ---- 0.8.3: damaged spec, query length, tokens, ranking on the packaged spec -------------
+
+@pytest.fixture
+def spec_file(monkeypatch, tmp_path):
+    """Point the real loader at a file the test writes."""
+    path = tmp_path / "ncp_docs.json"
+    monkeypatch.setattr(docs, "_docs", _REAL_DOCS)
+    monkeypatch.setattr(docs, "SPEC", path)
+    _REAL_DOCS.cache_clear()
+    yield path
+    _REAL_DOCS.cache_clear()
+
+
+ROW = {"zone": "pub", "service": "vserver", "action": "/getServerInstanceList",
+       "method": ["GET"], "slug": "s", "title": "getServerInstanceList", "params": []}
+
+
+@pytest.mark.parametrize("content, reason", [
+    (b"", "not valid JSON"),
+    (b'{"format": 1, "docs": [', "not valid JSON"),
+    (b"\xff\xfe{}", "not UTF-8"),
+    (b'{"format": 1}', "no 'docs' list"),
+    (b"[]", "no 'docs' list"),
+    (b'{"docs": [1]}', "docs[0] is not an object"),
+    (json.dumps({"docs": [{k: v for k, v in ROW.items() if k != "title"}]}).encode(), "docs[0] has no valid 'title'"),
+    (json.dumps({"docs": [dict(ROW, method="GET")]}).encode(), "docs[0] has no valid 'method'"),
+    (json.dumps({"docs": [dict(ROW, params=["x"])]}).encode(), "docs[0] has invalid 'params'"),
+])
+def test_damaged_spec_says_it_cannot_be_read(spec_file, content, reason):
+    spec_file.write_bytes(content)
+    with pytest.raises(docs.DocsError, match="cannot read the packaged docs spec") as err:
+        docs.search("server")
+    assert reason in str(err.value)
+    for out in (asyncio.run(server.ncp_search_docs("server")),
+                asyncio.run(server.ncp_get_doc("vserver", "getServerInstanceList"))):
+        assert out["error"].startswith("cannot read the packaged docs spec: ")
+    assert docs.hint("pub", "vserver", "getServerInstanceList") is None
+
+
+def test_missing_spec_says_so(spec_file):
+    with pytest.raises(docs.DocsError, match="cannot read the packaged docs spec: the file is missing"):
+        docs.get("vserver", "x")
+
+
+def test_valid_spec_file_loads(spec_file):
+    spec_file.write_text(json.dumps({"format": 1, "docs": [ROW, dict(ROW, params=None)]}), encoding="utf-8")
+    assert docs.search("getServerInstanceList")["count"] == 1
+
+
+def test_hint_never_raises(monkeypatch):
+    def boom():
+        raise RuntimeError("spec exploded")
+
+    monkeypatch.setattr(docs, "_docs", boom)
+    assert docs.hint("pub", "vserver", "getServerInstanceList") is None
+
+
+def test_param_without_a_name_still_renders():
+    assert docs._param_line({"type": "String", "required": "required"}) == "?* String"
+
+
+def test_long_query_is_refused():
+    docs.search("s" * docs.MAX_QUERY_CHARS)
+    with pytest.raises(docs.DocsError, match="too long"):
+        docs.search("server " * 30)
+    with pytest.raises(docs.DocsError, match="too long"):
+        docs.search("x " * 50_000)
+    assert "too long" in asyncio.run(server.ncp_search_docs("server " * 30))["error"]
+
+
+def test_hint_with_a_long_action_does_not_fail():
+    action = "/getServerInstanceList" + "x" * 190
+    assert docs.hint("pub", "vserver", action).startswith("no guide operation")
+
+
+def test_repeated_query_words_are_one_concept():
+    assert [raw for raw, _alts in docs._concepts("server server list SERVER")] == ["server", "list"]
+
+
+@pytest.mark.parametrize("query, words", [
+    ("MySQL", ["mysql"]),
+    ("PostgreSQL instance", ["postgresql", "instance"]),
+    ("k8s", ["k8s"]),
+    ("getServerInstanceList", ["get", "server", "instance", "list"]),
+    ("vserver", ["vserver"]),
+    ("서버MySQL", ["서버", "mysql"]),
+])
+def test_query_words_keep_known_names_whole(query, words):
+    assert docs._query_words(query) == words
+
+
+def test_k8s_reaches_nks(monkeypatch):
+    monkeypatch.setattr(docs, "_docs", lambda: RANKED)
+    assert ("vnks", "/clusters/{uuid}") in _top("k8s cluster", 3)
+
+
+@pytest.mark.parametrize("query, want", [
+    ("server list", ("vserver", "/getServerInstanceList")),
+    ("cache", ("vcache", "/getCloudCacheInstanceList")),
+])
+def test_generic_action_words_do_not_count_against_a_match(monkeypatch, query, want):
+    # getServerInstanceList leaves only 'get' and 'instance' unmatched: generic words.
+    monkeypatch.setattr(docs, "_docs", lambda: RANKED)
+    assert _top(query) == [want]
+
+
+@pytest.fixture
+def packaged(monkeypatch):
+    monkeypatch.undo()
+    if not docs.SPEC.exists():
+        pytest.skip("docs spec not generated (scripts/make_docs_spec.py)")
+    docs._docs.cache_clear()
+
+
+# Measured on the packaged spec before 0.8.3: the first result was the one in the comment.
+@pytest.mark.parametrize("query, want", [
+    ("서버 목록", ("vserver", "/getServerInstanceList")),                       # getServerSpecList
+    ("로드밸런서 목록", ("vloadbalancer", "/getLoadBalancerInstanceList")),     # getLoadBalancerRuleList
+    ("레디스 목록", ("vredis", "/getCloudRedisInstanceList")),                  # addCloudRedisUserList
+    ("캐시 클러스터 목록", ("vcache", "/getCloudCacheInstanceList")),           # addCloudCacheUserList
+    ("MySQL 인스턴스 목록", ("vmysql", "/getCloudMysqlInstanceList")),          # server getInstanceTagList
+    ("mysql instance list", ("vmysql", "/getCloudMysqlInstanceList")),
+    ("routing table", ("vpc", "/getRouteTableList")),                           # createRouteTable
+    ("서버 인스턴스 목록", ("vserver", "/getServerInstanceList")),
+    ("서버 정지", ("vserver", "/stopServerInstances")),
+    ("로드밸런서 생성", ("vloadbalancer", "/createLoadBalancerInstance")),
+    ("load balancer listener", ("vloadbalancer", "/getLoadBalancerListenerList")),
+    ("getServerInstanceList", ("vserver", "/getServerInstanceList")),
+    ("sub account", ("subaccount", "/sub-accounts")),
+    ("캐시", ("vcache", "/getCloudCacheInstanceList")),
+])
+def test_packaged_spec_first_result(packaged, query, want):
+    assert _top(query) == [want]
+
+
+def test_packaged_spec_db_list_is_a_database_list(packaged):
+    # Was getDbServerLogList (DB server logs) for every DB service.
+    service, action = _top("DB 목록")[0]
+    assert service in {"vmysql", "vpostgresql", "vmssql", "vmongodb"}
+    assert action.endswith(("DatabaseList", "InstanceList")) and "Log" not in action
+
+
+def test_packaged_spec_k8s_reaches_nks(packaged):
+    # 'k8s' used to split into k, 8, s and matched nothing useful.
+    assert ("vnks", "/clusters") in _top("k8s 클러스터 목록", 3)
+    assert "vnks" in {s for s, _a in _top("k8s", 3)}

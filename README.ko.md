@@ -74,7 +74,7 @@ Python 3.10 이상, [uv](https://docs.astral.sh/uv/) 필요.
 **Claude Code** — 명령 한 줄로 등록합니다.
 
 ```sh
-claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.8.2
+claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.8.3
 ```
 
 `--scope`로 등록 위치를 고릅니다.
@@ -92,13 +92,13 @@ claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.8.2
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.8.2"]
+      "args": ["ncloud-mcp-server@0.8.3"]
     }
   }
 }
 ```
 
-버전을 고정(`@0.8.2`)해 쓰는 것을 권장합니다. 패키지는 [PyPI](https://pypi.org/project/ncloud-mcp-server/)에 올라 있습니다.
+버전을 고정(`@0.8.3`)해 쓰는 것을 권장합니다. 패키지는 [PyPI](https://pypi.org/project/ncloud-mcp-server/)에 올라 있습니다.
 
 ## 자격증명
 

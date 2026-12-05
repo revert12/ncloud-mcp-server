@@ -539,3 +539,155 @@ def test_gov_classic_server_is_allowed():
 
     r = asyncio.run(go())
     assert r["request"].startswith("GET https://ncloud.apigw.gov-ntruss.com/server/v2/")
+
+
+# ---- 0.8.3: size cap with small items, concurrency, compact text, damaged docs spec ----
+
+def small_items_handler(n, total=None):
+    def handler(req):
+        items = [{"serverInstanceNo": str(i), "serverName": f"s{i}", "privateIp": "10.0.0.1",
+                  "zoneCode": "KR-1"} for i in range(n)]
+        return httpx.Response(200, json={"getServerInstanceListResponse":
+                                         {"totalRows": total or n, "serverInstanceList": items}})
+    return handler
+
+
+@pytest.mark.parametrize("n", [1200, 1400, 1600])
+def test_list_of_small_items_is_trimmed_not_cut_to_text(n):
+    # 'truncated' and paging.complete=false used to be added after the item search, pushing
+    # the result over the limit again; it then fell back to cut JSON text.
+    r = run(small_items_handler(n), service="vserver", action="getServerInstanceList", max_chars=20_000)
+    assert len(json.dumps(r, ensure_ascii=False)) <= 20_000
+    kept = len(items_of(r))
+    assert 0 < kept < n
+    assert r["truncated"]["returned"] == kept == r["paging"]["returned"]
+    assert r["truncated"]["total"] == n == r["paging"]["total"]
+    assert r["paging"]["complete"] is False
+
+
+def test_trim_keeps_as_many_items_as_fit():
+    r = run(small_items_handler(1400), service="vserver", action="getServerInstanceList", max_chars=20_000)
+    one_more = json.loads(json.dumps(r))
+    items_of(one_more).append(items_of(one_more)[-1])
+    assert len(json.dumps(one_more, ensure_ascii=False)) > 20_000
+
+
+def test_trim_after_auto_paging_and_with_fields():
+    many = [{"serverInstanceNo": str(i), "serverName": f"s{i}", "memo": "m" * 40} for i in range(3000)]
+
+    def handler(req):
+        q = {k: v[0] for k, v in parse_qs(urlsplit(str(req.url)).query).items()}
+        if "pageNo" in q:
+            size, start = int(q["pageSize"]), (int(q["pageNo"]) - 1) * int(q["pageSize"])
+            items = many[start:start + size]
+            return httpx.Response(200, json={"getServerInstanceListResponse":
+                                             {"totalRows": len(items), "serverInstanceList": items}})
+        return httpx.Response(200, json={"getServerInstanceListResponse":
+                                         {"totalRows": len(many), "serverInstanceList": many[:1000]}})
+
+    r = run(handler, service="vserver", action="getServerInstanceList", max_chars=20_000,
+            fields=["serverName"])
+    assert r["pages"] == 3 and r["paging"]["auto"] is True
+    kept = items_of(r)
+    assert kept[0] == {"serverName": "s0"} and 0 < len(kept) < 3000
+    assert r["truncated"]["returned"] == len(kept) == r["paging"]["returned"]
+    assert r["truncated"]["total"] == 3000 and r["paging"]["complete"] is False
+    assert len(json.dumps(r, ensure_ascii=False)) <= 20_000
+
+
+def _concurrency_peak(monkeypatch, tmp_path, limit, calls=20):
+    _one_profile(monkeypatch, tmp_path)
+    from ncp_mcp import server
+
+    monkeypatch.setattr(client, "MAX_CONCURRENCY", limit)
+    monkeypatch.setattr(client, "_sem", None)
+    state = {"now": 0, "peak": 0}
+
+    async def handler(req):
+        state["now"] += 1
+        state["peak"] = max(state["peak"], state["now"])
+        await asyncio.sleep(0.02)
+        state["now"] -= 1
+        return httpx.Response(200, json={"getRegionListResponse": {"totalRows": 0, "regionList": []}})
+
+    monkeypatch.setattr(server, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    out = asyncio.run(server.ncp_read([{"service": "vserver", "action": "getRegionList"}] * calls))
+    assert out["failed"] == 0
+    return state["peak"]
+
+
+@pytest.mark.parametrize("limit", [1, 3, 8, 12])
+def test_ncp_read_runs_as_many_requests_as_the_concurrency_setting(monkeypatch, tmp_path, limit):
+    # ncp_read used to hold its own fixed limit of 5 on top of NCP_MCP_CONCURRENCY.
+    assert _concurrency_peak(monkeypatch, tmp_path, limit) == limit
+
+
+def test_concurrency_environment_variable_is_applied(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    cfg = tmp_path / "configure"
+    cfg.write_text("[test-pub]\nncloud_access_key_id = AK\nncloud_secret_access_key = SK\n"
+                   "ncloud_zone = pub\n", encoding="utf-8")
+    script = """
+import asyncio, httpx
+from ncp_mcp import server
+state = {"now": 0, "peak": 0}
+async def handler(req):
+    state["now"] += 1
+    state["peak"] = max(state["peak"], state["now"])
+    await asyncio.sleep(0.02)
+    state["now"] -= 1
+    return httpx.Response(200, json={"getRegionListResponse": {"totalRows": 0, "regionList": []}})
+server._http = lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+out = asyncio.run(server.ncp_read([{"service": "vserver", "action": "getRegionList"}] * 20))
+assert out["failed"] == 0, out
+print(state["peak"])
+"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("NCLOUD_", "NCP_"))}
+    env.update(NCP_MCP_CONFIG=str(cfg), NCP_MCP_CONCURRENCY="9")
+    done = subprocess.run([sys.executable, "-c", script], check=False, env=env, capture_output=True,
+                          text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "9"
+
+
+def test_tool_text_is_compact_json_and_schema_is_unchanged(monkeypatch, tmp_path):
+    _one_profile(monkeypatch, tmp_path)
+    from ncp_mcp import server
+
+    monkeypatch.setattr(server, "_http", lambda: httpx.AsyncClient(
+        transport=httpx.MockTransport(server_list_handler())))
+    r = asyncio.run(server.mcp.call_tool("ncp_read", {"calls": [
+        {"service": "vserver", "action": "getServerInstanceList"}]}))
+    text = r.content[0].text
+    assert "\n" not in text and not text.startswith("{ ")
+    assert json.loads(text) == r.structured_content
+    assert r.structured_content["results"][0]["status"] == 200
+    assert not r.is_error
+    tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+    for name in ("ncp_profiles", "ncp_search_docs", "ncp_get_doc", "ncp_read"):
+        assert tools[name].output_schema == {"additionalProperties": True, "type": "object",
+                                             "title": f"{name}DictOutput"}
+    found = asyncio.run(server.mcp.call_tool("ncp_search_docs", {"query": "server instance list"}))
+    assert "\n" not in found.content[0].text
+    assert json.loads(found.content[0].text) == found.structured_content
+    # The module functions themselves still return the dict.
+    assert isinstance(asyncio.run(server.ncp_search_docs("server")), dict)
+
+
+def test_damaged_docs_spec_keeps_the_api_error(monkeypatch, tmp_path):
+    from ncp_mcp import docs
+
+    bad = tmp_path / "ncp_docs.json"
+    bad.write_text('{"format": 1, "docs": [', encoding="utf-8")
+    monkeypatch.setattr(docs, "SPEC", bad)
+    docs._docs.cache_clear()
+    try:
+        r = run(lambda req: httpx.Response(404, json={"error": "not found"}),
+                service="billing", action="getContractSummaryList")
+    finally:
+        docs._docs.cache_clear()
+    assert r["status"] == 404 and r["error"] == {"error": "not found"}
+    assert "hint" not in r

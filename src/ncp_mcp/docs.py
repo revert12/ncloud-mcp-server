@@ -23,6 +23,8 @@ GUIDE_HOST = {
     "fin": "api-fin.ncloud-docs.com",
 }
 MAX_RESULTS = 10
+MAX_QUERY_CHARS = 200  # longer queries are refused: scoring cost grows with the word count
+_CHUNK_RE = re.compile(r"[A-Za-z0-9]+|[가-힣]+")
 _SPLIT_RE = re.compile(r"[A-Z]?[a-z]+|[0-9]+|[A-Z]+(?![a-z])|[가-힣]+")
 _PLACEHOLDER_RE = re.compile(r"\{[^}]*\}")
 
@@ -62,7 +64,7 @@ _KO = {
 _EN = {
     "acg": "acg|access control group", "lb": "load balancer", "k8s": "kubernetes|nks",
     "kubernetes": "kubernetes|nks", "valkey": "valkey|cache", "nic": "network interface",
-    "db": "db|database",
+    "db": "db|database", "routing": "route|routing",
 }
 # Words a service key stands for (vloadbalancer -> load balancer); 'v' + name is handled below.
 _SERVICE_WORDS = {
@@ -72,7 +74,16 @@ _SERVICE_WORDS = {
     "vcdss": "cloud data streaming kafka", "clouddb": "cloud db", "sourcecommit": "source commit",
     "sourcebuild": "source build", "sourcepipeline": "source pipeline",
     "vsourcedeploy": "source deploy", "vsourcepipeline": "source pipeline",
+    "vmysql": "mysql db", "vpostgresql": "postgresql db", "vmongodb": "mongodb db",
+    "vmssql": "mssql db",
 }
+# Action words that say little about what an operation is about: a query need not name them
+# (getServerInstanceList answers "server list"), so they do not count as unmatched words.
+_GENERIC = frozenset({"get", "list", "instance", "cloud"})
+# Classic services rank after their VPC counterpart when everything else is equal.
+_CLASSIC = frozenset({"server", "loadbalancer", "autoscaling"})
+_REQUIRED_KEYS = {"zone": str, "service": str, "action": str, "method": list, "slug": str,
+                  "title": str}
 _KO_PARTICLES = ("에서", "으로", "하는", "하기", "해줘", "을", "를", "은", "는", "이", "가",
                  "의", "에", "로", "와", "과", "도", "만", "해")
 _KO_MAX = max(map(len, _KO))
@@ -83,18 +94,59 @@ class DocsError(ValueError):
     pass
 
 
+def _unreadable(reason: str) -> DocsError:
+    return DocsError(f"cannot read the packaged docs spec: {reason} (reinstall the package)")
+
+
 @lru_cache(maxsize=1)
 def _docs() -> tuple[dict[str, Any], ...]:
+    """The spec rows, checked once: a damaged file raises DocsError saying what is wrong."""
     try:
         data = json.loads(SPEC.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise DocsError("the packaged docs spec is missing (reinstall the package)") from None
-    return tuple(data["docs"])
+        raise _unreadable("the file is missing") from None
+    except UnicodeDecodeError:
+        raise _unreadable("not UTF-8 text") from None
+    except OSError as exc:
+        raise _unreadable(f"{type(exc).__name__}") from None
+    except ValueError as exc:  # json.JSONDecodeError
+        raise _unreadable(f"not valid JSON ({exc})") from None
+    rows = data.get("docs") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise _unreadable("no 'docs' list")
+    for i, d in enumerate(rows):
+        if not isinstance(d, dict):
+            raise _unreadable(f"docs[{i}] is not an object")
+        for key, kind in _REQUIRED_KEYS.items():
+            if not isinstance(d.get(key), kind):
+                raise _unreadable(f"docs[{i}] has no valid '{key}'")
+        params = d.get("params")
+        if params is not None and not (isinstance(params, list)
+                                       and all(isinstance(x, dict) for x in params)):
+            raise _unreadable(f"docs[{i}] has invalid 'params'")
+    return tuple(rows)
 
 
 def _words(text: str) -> list[str]:
     """Lowercase words; camelCase and paths are split (getServerInstanceList -> get server ...)."""
     return [w.lower() for w in _SPLIT_RE.findall(text)]
+
+
+def _whole_words() -> frozenset[str]:
+    """Words a query uses whole even though camelCase splitting would cut them (MySQL, k8s)."""
+    services = {s for z in GUIDE_HOST for s in endpoints.allowed_services(z)}
+    return frozenset(services | {s[1:] for s in services if s.startswith("v")} | set(_EN))
+
+
+def _query_words(text: str) -> list[str]:
+    """Like _words, but a run of letters/digits that is a known word as a whole stays one
+    word: 'MySQL' -> mysql (not my, sql), 'k8s' -> k8s (not k, 8, s)."""
+    whole = _whole_words()
+    out: list[str] = []
+    for chunk in _CHUNK_RE.findall(text):
+        low = chunk.lower()
+        out += [low] if low in whole else _words(chunk)
+    return out
 
 
 def _stem(w: str) -> str:
@@ -142,13 +194,14 @@ def _alts(text: str) -> tuple[tuple[str, ...], ...]:
 def _concepts(text: str) -> list[tuple[str, tuple[tuple[str, ...], ...]]]:
     """Each query word as (raw word, alternatives); an alternative is a tuple of stemmed words."""
     out = []
-    for w in _words(text):
+    for w in _query_words(text):
         if _is_ko(w):
             out += [(k, _alts(_KO[k]) if k in _KO else ()) for k in _ko_split(w)]
         else:
             alts = {(_stem(w),)} | set(_alts(_EN.get(w, "") or w)) | set(_alts(_SERVICE_WORDS.get(w, "") or w))
-            out.append((w, tuple(alts)))
-    return out
+            out.append((w, tuple(sorted(alts))))
+    # A word given twice is one concept.
+    return list(dict.fromkeys(out))
 
 
 @lru_cache(maxsize=8192)
@@ -173,7 +226,10 @@ def _check_zone(zone: str | None) -> None:
 
 
 def _score(d: dict[str, Any], query: str, concepts: list) -> tuple[int, int]:
-    """(score, action words the query left unmatched). Action-name hits outweigh title hits."""
+    """(score, action words the query left unmatched). Action-name hits outweigh title hits.
+
+    Unmatched words exclude _GENERIC ones and, when the query named the service, the
+    service's own words (getCloudMysqlInstanceList for "MySQL list" leaves none)."""
     exact = query.lower()
     if exact in (_last_segment(d["action"]).lower(), d["title"].lower()):
         return 1000, 0  # the exact operation name
@@ -192,12 +248,13 @@ def _score(d: dict[str, Any], query: str, concepts: list) -> tuple[int, int]:
             if words <= svc:
                 best = max(best, _W_SERVICE)
                 total += 1  # tie-break toward the service that was named
+                used |= svc
         if best:
             hits += 1
             total += best
     if not hits:
         return 0, 0
-    return total + (50 if hits == len(concepts) else 0), len(act - used)
+    return total + (50 if hits == len(concepts) else 0), len(act - used - _GENERIC)
 
 
 def _undocumented(service: str, zone: str | None) -> list[str]:
@@ -227,6 +284,9 @@ def search(query: str, zone: str | None = None, service: str | None = None) -> d
     """Best matches for a name or words, English or Korean. Same operation in several zones is one row."""
     if not isinstance(query, str) or not query.strip():
         raise DocsError("query must be a non-empty string")
+    if len(query) > MAX_QUERY_CHARS:
+        raise DocsError(f"query is too long ({len(query)} characters, at most {MAX_QUERY_CHARS}); "
+                        "use a few words or the action name")
     _check_zone(zone)
     concepts = _concepts(query)
     if not concepts:
@@ -244,7 +304,8 @@ def search(query: str, zone: str | None = None, service: str | None = None) -> d
         row = best.setdefault(key, {"score": s, "extra": extra, "zones": [], "doc": d})
         row["zones"].append(d["zone"])
     ranked = sorted(best.values(), key=lambda r: (
-        -r["score"], r["extra"], len(r["doc"]["action"]), r["doc"]["service"]))
+        -r["score"], r["extra"], len(r["doc"]["action"]), r["doc"]["service"] in _CLASSIC,
+        r["doc"]["service"]))
     results = [
         {
             "service": r["doc"]["service"],
@@ -275,7 +336,7 @@ def _tool_hint(d: dict[str, Any]) -> str:
 
 def _param_line(p: dict[str, Any]) -> str:
     mark = {"required": "*", "conditional": "?"}.get(p.get("required", ""), "")
-    parts = [p["name"] + mark, p.get("type") or "-"]
+    parts = [str(p.get("name") or "?") + mark, p.get("type") or "-"]
     if p.get("in") not in (None, "query", "param"):
         parts.append(f"@{p['in']}")
     if p.get("values"):
@@ -356,7 +417,18 @@ def get(service: str, action: str, zone: str | None = None) -> dict[str, Any]:
 
 
 def hint(zone: str, service: str, action: str) -> str | None:
-    """For a 400/404 API answer: point to the documented operation, or to similar ones."""
+    """For a 400/404 API answer: point to the documented operation, or to similar ones.
+
+    Never raises: the API error it accompanies matters more, so any failure (a damaged spec
+    included) gives None.
+    """
+    try:
+        return _hint(zone, service, action)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _hint(zone: str, service: str, action: str) -> str | None:
     try:
         get(service, action, zone)
         return (f"the guide documents this action: ncp_get_doc service={service} "
@@ -364,7 +436,7 @@ def hint(zone: str, service: str, action: str) -> str | None:
     except DocsError:
         pass
     try:
-        found = search(action, zone, service)["results"][:3]
+        found = search(action[:MAX_QUERY_CHARS], zone, service)["results"][:3]
     except DocsError:
         return None
     if not found:

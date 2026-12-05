@@ -7,6 +7,57 @@ your configuration. Those entries are marked **Breaking**.
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-05
+
+### Fixed
+- A large `ncp_read` list result is trimmed to the items that fit again. With many small items
+  (for example 1,200 servers of four fields each under a 20,000-character limit) the result
+  came back as a cut JSON string instead of a list, because the `truncated` note added after
+  trimming pushed it over the limit. Now `truncated.returned` and `paging.returned` both give the
+  number of items kept, and `paging.complete` is `false`.
+- `NCP_MCP_CONCURRENCY` now sets how many requests `ncp_read` runs at once. It was held at 5
+  by a second, fixed limit, whatever the setting.
+- When the bundled docs spec cannot be read (missing, empty, not JSON, rows without required
+  fields), a 400 or 404 from `ncp_read` / `ncp_write` keeps the API's own error body; the call
+  used to end as `internal error (...); the request was not completed`. `ncp_search_docs` and
+  `ncp_get_doc` answer `cannot read the packaged docs spec: <reason> (reinstall the package)`.
+- `ncp_search_docs` refuses a query longer than 200 characters. A very long query kept the
+  server busy for tens of seconds. A word repeated in a query counts once.
+- `ncp_search_docs` ranks the usual list operation first for common queries. Before:
+  `서버 목록` gave `getServerSpecList`, `로드밸런서 목록` `getLoadBalancerRuleList`,
+  `레디스 목록` `addCloudRedisUserList`, `MySQL 인스턴스 목록` Classic `getInstanceTagList`,
+  `DB 목록` `getDbServerLogList` and `routing table` `createRouteTable`. Words such as `get`,
+  `list`, `instance` and `cloud` in an action name no longer count against it, a product name
+  is read whole (`MySQL`, `PostgreSQL`, `k8s`; `k8s` was split into `k`, `8`, `s`), a query
+  naming a database service matches its actions (`DB`, `MySQL`), and `routing` matches `route`.
+- Docs spec: query parameters of Cloud DB for Cache (`vcache`, `vredis`) were shown as
+  `@header` (253 parameters in 114 operations). The guide puts them under a smaller
+  "request query parameters" heading below "request headers", which the spec builder now reads.
+- Docs spec: three operations whose path in the guide is mistyped are left out instead of
+  being listed under a wrong action: gov `vloadbalancer` `/vloadbalancer/v2getLoadBalancerListenerList`
+  (no slash after the base; the correct action is not in the gov guide), pub `vnks`
+  `DELETE /clusters/{uuid}/clusters/{uuid}` and `GET /option/version/option/version` (path
+  written twice). Calls are not affected: `ncp_read` / `ncp_write` take any action.
+- Docs spec refreshed from the guides as of 2026-12-05 (1,679 operations).
+
+### Changed
+- Tool results are sent as compact JSON text, without the indentation the MCP SDK added.
+  The text holds the same fields and values. Measured on `server.mcp.call_tool`: a large
+  `ncp_read` list is about 50% shorter, an `ncp_search_docs` answer about 33%. The result size
+  limit (`NCP_MCP_MAX_RESULT_CHARS`) now holds for the text the client receives; with
+  indentation the text was up to about twice the limit. Structured content
+  (`structuredContent`) and the output schemas are unchanged.
+- When an action exists in a Classic service and its VPC counterpart (`server` / `vserver`,
+  `loadbalancer` / `vloadbalancer`, `autoscaling` / `vautoscaling`) with the same score,
+  `ncp_search_docs` lists the VPC one first.
+- `scripts/make_docs_spec.py` (for contributors) checks its input before writing the bundled
+  spec: a full spec of another `format`, a missing zone, or a zone with no operations stops it
+  with exit code 1 and nothing written. Actions that look wrong (an invalid path, a service base
+  left in the action such as `/vloadbalancer/v2getLoadBalancerListenerList`, a path that repeats
+  itself such as `/option/version/option/version`) and parameters without a name are reported
+  and left out (`--keep-suspect` keeps such actions). The spec file is written to a temporary
+  file first and then moved into place.
+
 ## [0.8.2] - 2026-12-05
 
 ### Fixed
@@ -224,7 +275,8 @@ No git tag exists for this version.
 - Automatic paging and a gateway host allowlist.
 - gitleaks pre-commit hook and GitHub Actions (gitleaks, pytest).
 
-[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.7.0...v0.8.0
