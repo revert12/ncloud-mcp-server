@@ -19,7 +19,16 @@ Read-only rules (anything not proven read-only is treated as a write):
     write if ANY segment is verb-first camelCase with a non-read verb, else read.
     Some of these services change state over GET (vcdss /cluster/restartKafkaService/{id},
     vses /import/stopDataImportJob/{id}), which is why every segment is checked.
-    NOUN_SEGMENTS lists camelCase nouns that only look like verbs (timeZone).
+    A segment that is not camelCase is also a write when, lowercased and without '-', '_'
+    and '.', it starts with a verb of WRITE_VERBS (restartkafkaservice, RestartKafkaService,
+    _restartKafkaService, restart-kafka-service). If the gateway matched paths without regard
+    to case, such a variant would otherwise run the state change through ncp_read.
+    WRITE_VERBS holds only the verbs that NCP actions really start with (API guides and SDK),
+    not every English verb, so ordinary nouns are not caught: 'status' and 'stats' start with
+    no such verb. Nouns that do start with one ('addons' = add + ons) are listed in
+    NOUN_SEGMENTS, in the same lowercase form, as are camelCase nouns that only look like
+    verbs (timeZone). tests/test_guard_apis.py checks that WRITE_VERBS covers every non-read
+    verb in the data and that no documented read is blocked.
 
 tests/test_guard_apis.py checks these rules against every connected API guide operation
 (data/ncp_docs.json, all zones) plus the official SDK APIs the guides do not document
@@ -54,23 +63,45 @@ SENSITIVE = frozenset({
     "kubeconfig",                         # vnks: GET /clusters/{uuid}/kubeconfig
 })
 
-# REST path segments that look verb-first but are nouns.
+# First words of the state-changing actions in the API guides and the SDK list (camelCase
+# actions whose first word is not a read verb). Used to catch REST segments that spell such an
+# action in another case. Left out on purpose: 'config' (configGroup) and 'time' (timeZone),
+# which are nouns. tests/test_guard_apis.py fails when the data gains a verb missing here.
+WRITE_VERBS = frozenset({
+    "accept", "add", "assign", "associate", "attach", "backup", "change", "create", "delete",
+    "detach", "disable", "disassociate", "download", "enable", "execute", "export", "flush",
+    "import", "interrupt", "put", "reboot", "recreate", "release", "remove", "replace",
+    "request", "reset", "restart", "restore", "resume", "rolling", "save", "set", "start",
+    "stop", "suspend", "terminate", "test", "unassign", "update", "upgrade", "upload",
+})
+
+# REST path segments that start with a verb but are nouns, lowercase without '-', '_', '.'.
 NOUN_SEGMENTS = frozenset({
-    "timeZone",  # sourcepipeline / vsourcepipeline: GET /timeZone (SDK; the guide has /trigger/timezone)
+    "timezone",      # sourcepipeline / vsourcepipeline: GET /timeZone (SDK), /trigger/timezone (guide)
+    "addons",        # vnks: GET /clusters/{uuid}/addons (guide)
+    "addonconfigs",  # vnks: GET /clusters/{uuid}/addon-configs (guide)
+    "import",        # vses / vses2: GET /import/getDataImportHistory/{id} (guide, SDK)
 })
 
 _VERB_RE = re.compile(r"^([a-z]+)[A-Z]")
-_SHARED_ACTION_RE = re.compile(r"^([a-z]+)[A-Z][A-Za-z0-9]*$")
+_SHARED_ACTION_RE = re.compile(r"^([a-z]+)[A-Z][A-Za-z0-9]*\Z")
 # Path under a service base: letters, digits, '-', '_', '.', '/' and '{}' placeholders resolved by caller.
-_ACTION_RE = re.compile(r"^/?[A-Za-z0-9_\-./]{1,200}$")
+_ACTION_RE = re.compile(r"/?[A-Za-z0-9_\-./]{1,200}")
 
 
 def valid_action(action: str) -> bool:
+    """A path under a service base. fullmatch: '$' would also accept a trailing newline.
+
+    A segment that is only dots or ends with a dot is refused: httpx removes '.' segments
+    (so the signed path and the sent path would differ), and 'kubeconfig.' is the same
+    resource as 'kubeconfig' to a lenient server.
+    """
     return bool(
         isinstance(action, str)
-        and _ACTION_RE.match(action)
+        and _ACTION_RE.fullmatch(action)
         and ".." not in action
         and "//" not in action
+        and not any(seg.endswith(".") for seg in action.split("/"))
     )
 
 
@@ -83,48 +114,127 @@ def _effective_method(method: str, shared: bool) -> str:
     return "GET" if shared and m == "POST" else m
 
 
-def is_read_only(method: str, action: str, shared: bool = False) -> bool:
-    """``action`` is the path under the service base, e.g. 'getServerInstanceList'."""
-    if _effective_method(method, shared) != "GET":
-        return False
+def _key(seg: str) -> str:
+    """Lowercase, without '-', '_' and '.': 'Restart_Kafka-Service' -> 'restartkafkaservice'."""
+    return re.sub(r"[-_.]", "", seg.lower())
+
+
+def write_reason(method: str, action: str, shared: bool = False) -> str | None:
+    """Why ``method action`` is not proven read-only, or None when it is a read.
+
+    ``action`` is the path under the service base, e.g. 'getServerInstanceList'.
+    """
+    m_eff = _effective_method(method, shared)
+    if m_eff != "GET":
+        return f"method {m_eff} changes resources"
     segs = _segments(action)
+    verbs = ", ".join(sorted(READ_VERBS))
     if shared:
-        if len(segs) != 1:
-            return False
-        m = _SHARED_ACTION_RE.match(segs[0])
-        return bool(m) and m.group(1) in READ_VERBS
+        if len(segs) == 1:
+            m = _SHARED_ACTION_RE.match(segs[0])
+            if m and m.group(1) in READ_VERBS:
+                return None
+        return ("on shared-gateway services a read is a single camelCase name starting with a "
+                f"read verb ({verbs}), e.g. 'getServerInstanceList'")
     for seg in segs:
-        if seg in NOUN_SEGMENTS:
+        key = _key(seg)
+        if key in NOUN_SEGMENTS:
             continue
         m = _VERB_RE.match(seg)
-        if m and m.group(1) not in READ_VERBS:
-            return False
-    return True
+        if m:
+            if m.group(1) not in READ_VERBS:
+                return (f"path segment '{seg}' is camelCase starting with '{m.group(1)}', not a read "
+                        f"verb. On REST-style services every camelCase segment must start with a "
+                        f"read verb ({verbs}); a camelCase resource name (e.g. a repository called "
+                        "'myRepo') is treated the same way")
+            continue
+        verb = max((v for v in WRITE_VERBS if key.startswith(v)), key=len, default=None)
+        if verb:
+            return (f"path segment '{seg}' starts with the verb '{verb}' (compared without case, "
+                    "'-', '_' and '.'), the start of NCP actions that change resources")
+    return None
+
+
+def is_read_only(method: str, action: str, shared: bool = False) -> bool:
+    """``action`` is the path under the service base, e.g. 'getServerInstanceList'."""
+    return write_reason(method, action, shared) is None
 
 
 def is_sensitive(action: str) -> bool:
-    """True if any path segment names an action that returns credentials."""
-    return any(seg.lower() in SENSITIVE for seg in _segments(action))
+    """True if any path segment names an action that returns credentials.
+
+    Compared without case, '-' and '_', and per dot-separated part, so 'kubeconfig.yaml',
+    'kube-config' and 'Kubeconfig.' match 'kubeconfig' too.
+    """
+    return any(_key(part) in SENSITIVE for seg in _segments(action) for part in seg.split("."))
 
 
 def write_allowed() -> bool:
     return os.environ.get("NCP_ALLOW_WRITE", "").strip().lower() in ("1", "true", "yes")
 
 
+METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+_SERVICE_RE = re.compile(r"[a-z][a-z0-9]{1,40}")
+MAX_SHOWN = 120  # a reported entry is cut to this many characters
+
+
+def shown(raw: str) -> str:
+    """A configuration entry as reported back: verbatim, cut when very long."""
+    return raw if len(raw) <= MAX_SHOWN else raw[:MAX_SHOWN] + "…"
+
+
+def _parse_entry(entry: str) -> tuple[str | None, str | None]:
+    """('METHOD service:/action', None) for a usable entry, else (None, why it is not)."""
+    if "*" in entry:
+        return None, "wildcards are not supported; list each action"
+    if any(q in entry for q in "\"'"):
+        return None, "remove the quotes around the entry"
+    if ";" in entry:
+        return None, "separate entries with ',' (not ';')"
+    method, _, rest = entry.partition(" ")
+    if not rest.strip():  # no method given
+        method, rest = "GET", entry
+    if method.upper() not in METHODS:
+        return None, f"expected '[METHOD ]service:action' with METHOD one of {', '.join(METHODS)}"
+    svc, sep, act = rest.strip().partition(":")
+    if not sep:
+        return None, "no ':' between service and action (e.g. 'vserver:stopServerInstances')"
+    svc, act = svc.strip().lower(), act.strip()
+    if not _SERVICE_RE.fullmatch(svc):
+        return None, "the service is not a service key (lowercase letters and digits)"
+    if not act or not valid_action(act):
+        return None, ("the action is not a path (letters, digits, '-', '_', '.', '/'); "
+                      "separate entries with ',' and do not quote them")
+    return write_key(method, svc, act), None
+
+
 def write_allowlist() -> frozenset[str]:
-    """Normalized entries: 'METHOD service:/action' (method defaults to GET)."""
+    """Normalized entries: 'METHOD service:/action' (method defaults to GET).
+
+    Entries that cannot be read are left out (they could never match a call anyway: the
+    call's action passes valid_action and its method is one of METHODS) and reported by
+    write_allowlist_problems.
+    """
     out = set()
     for raw in os.environ.get("NCP_WRITE_ALLOWLIST", "").split(","):
         entry = raw.strip()
-        if not entry:
-            continue
-        method, _, rest = entry.partition(" ")
-        if not rest:  # no method given
-            method, rest = "GET", entry
-        svc, sep, act = rest.strip().partition(":")
-        if sep:
-            out.add(write_key(method, svc, act))
+        if entry:
+            key, _ = _parse_entry(entry)
+            if key:
+                out.add(key)
     return frozenset(out)
+
+
+def write_allowlist_problems() -> list[dict[str, str]]:
+    """NCP_WRITE_ALLOWLIST entries that were not recognized, verbatim, with the reason."""
+    out = []
+    for raw in os.environ.get("NCP_WRITE_ALLOWLIST", "").split(","):
+        entry = raw.strip()
+        if entry:
+            key, why = _parse_entry(entry)
+            if key is None:
+                out.append({"setting": "NCP_WRITE_ALLOWLIST", "entry": shown(entry), "problem": why})
+    return out
 
 
 def write_key(method: str, service: str, action: str) -> str:

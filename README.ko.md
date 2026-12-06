@@ -14,7 +14,7 @@ API마다 도구를 하나씩 만들지 않고, **서명된 범용 호출 도구
 
 | 도구 | 설명 |
 |---|---|
-| `ncp_profiles` | 사용 가능한 프로필·존, 규칙에 어긋나 꺼진 프로필과 이유, 쓰기 허용 여부. `verify=true`면 키 주인(계정 ID·로그인 별칭·메인/서브) 확인 (비밀값은 반환하지 않음) |
+| `ncp_profiles` | 사용 가능한 프로필·존, 규칙에 어긋나 꺼진 프로필과 이유, 쓰기 허용 여부, 읽은 자격증명 파일, 읽지 못한 설정 항목. `verify=true`면 키 주인(계정 ID·로그인 별칭·메인/서브) 확인(`pub` 프로필만) (비밀값은 반환하지 않음) |
 | `ncp_search_docs` | 패키지에 들어 있는 API 가이드 명세에서 동작을 이름이나 단어(한국어·영어)로 찾기. 오프라인, 인증 정보 불필요 |
 | `ncp_get_doc` | 동작의 HTTP 메서드, 파라미터(타입·필수 여부·허용 값·기본값), 가이드 페이지, `ncp_read`/`ncp_write` 중 무엇으로 실행하는지 표시. 오프라인, 인증 정보 불필요 |
 | `ncp_read` | **조회 전용** API 호출 1~50건(동시 5건). 서명, `responseFormatType=json`, 목록 파라미터 펼치기, 페이지 자동 넘김, `fields`로 필요한 필드만 반환. 항목별 실패는 다른 항목에 영향 없음 |
@@ -51,14 +51,22 @@ ncp_read(calls=[
 - 판정 기준은 **"조회라고 확인된 것만 허용"**입니다. 공용 게이트웨이 서비스에서는 동작이 경로 한 단계짜리이고,
   조회 동사로 시작하는 camelCase(`getServerInstanceList`)일 때만 조회로 봅니다.
   `terminateserverinstances`·`TerminateServerInstances`·`terminateServerInstances/x`처럼 형식이 다르면 변경으로 보고 막습니다.
+- REST 형식 서비스에서는 경로 세그먼트 하나라도 NCP 변경 동작이 쓰는 동사(`restart`, `stop`, `delete` 등, API 가이드와
+  SDK에서 모은 목록)로 시작하면 GET이라도 변경으로 봅니다. 대소문자와 `-`·`_`는 가리지 않으므로 `restartKafkaService`,
+  `restartkafkaservice`, `RESTARTKAFKASERVICE`, `restart-kafka-service`가 모두 막힙니다. 조회 동사로 시작하지 않는
+  camelCase 세그먼트도 변경으로 보기 때문에 이름이 camelCase인 리소스(`/repository/myRepo`)는 `ncp_read`에서 거절되며,
+  오류 메시지에 어느 세그먼트 때문인지와 `ncp_write`로 부르는 방법이 나옵니다.
 - 조회 동작이지만 **비밀값을 돌려주는 동작**(`getRootPassword`, `getRootPasswordServerInstanceList`, NKS `kubeconfig`)은
-  `ncp_read`에서 막습니다. 꼭 필요하면 `NCP_WRITE_ALLOWLIST`에 적은 뒤 `ncp_write`로 호출하세요.
+  `ncp_read`에서 막습니다. `kubeconfig.yaml`, `kube-config`처럼 바꿔 적거나 대소문자를 바꿔도 막힙니다.
+  꼭 필요하면 `NCP_WRITE_ALLOWLIST`에 적은 뒤 `ncp_write`로 호출하세요.
 - 변경은 `ncp_write`로만 할 수 있고, 이 도구는 서버를 `NCP_ALLOW_WRITE=true`로 실행했을 때만 나타납니다.
   그리고 호출할 동작을 `NCP_WRITE_ALLOWLIST`에 쉼표로 구분해 하나씩 적어야 합니다. 변경 요청은 재시도하지 않습니다.
   - 공용 게이트웨이 서비스는 `vserver:stopServerInstances`처럼 적습니다. 공용 게이트웨이는 GET과 POST를 같은 호출로 받으므로 둘 다 허용됩니다.
   - REST 형식 서비스는 메서드를 앞에 적습니다: `POST subaccount:/sub-accounts`, `DELETE subaccount:/sub-accounts/123`.
     메서드를 생략하면 GET만 허용하고, 같은 경로라도 POST만 허용하면 DELETE는 막힙니다.
   - 0.5.x 이하에서 `subaccount:/sub-accounts`처럼 메서드 없이 적어 POST 등을 쓰고 있었다면 메서드를 붙여 주세요.
+  - **와일드카드는 지원하지 않습니다**(`vserver:*`는 아무것도 허용하지 않음). 동작을 하나씩 적으세요. 읽을 수 없는 항목(`:` 없음,
+    따옴표, `,` 대신 `;`, 모르는 메서드)은 `ncp_profiles`의 `config_warnings`에 원문과 이유가 나옵니다.
 - 호출할 수 있는 서비스는 존별 허용 목록(`src/ncp_mcp/endpoints.py`, NCP 공식 API 문서 기준)으로 제한합니다.
   목록에 없는 서비스는 `NCP_MCP_EXTRA_SERVICES="gov:cdn"`처럼 직접 추가해야 합니다(공용 게이트웨이 서비스만,
   [목록에 없는 서비스](#목록에-없는-서비스) 참고).
@@ -78,7 +86,7 @@ Python 3.10 이상, [uv](https://docs.astral.sh/uv/) 필요.
 **Claude Code** — 명령 한 줄로 등록합니다.
 
 ```sh
-claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.0
+claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.1
 ```
 
 `--scope`로 등록 위치를 고릅니다.
@@ -96,13 +104,13 @@ claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.0
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.9.0"]
+      "args": ["ncloud-mcp-server@0.9.1"]
     }
   }
 }
 ```
 
-버전을 고정(`@0.9.0`)해 쓰는 것을 권장합니다. 패키지는 [PyPI](https://pypi.org/project/ncloud-mcp-server/)에 올라 있습니다.
+버전을 고정(`@0.9.1`)해 쓰는 것을 권장합니다. 패키지는 [PyPI](https://pypi.org/project/ncloud-mcp-server/)에 올라 있습니다.
 
 ## 자격증명
 
@@ -125,12 +133,88 @@ ncloud_zone = gov
 - 프로필 이름은 소문자·숫자·하이픈이고 **끝이 존과 같아야** 합니다(`-pub`, `-gov`, `-fin`). 이름만 봐도 존을 알 수 있게 하기 위해서입니다. 그래서 `[DEFAULT]`는 쓸 수 없습니다.
 - 프로필이 2개 이상이면 호출할 때마다 `profile`을 지정해야 합니다. 기본 프로필은 없습니다.
 - 사용 가능한 프로필 이름은 서버 시작 시 도구 정의에 선택 목록으로 들어갑니다. 프로필을 바꾸면 MCP 서버를 다시 시작하세요.
-- `ncp_profiles(verify=true)`는 각 키가 실제로 어느 NCP 계정·사용자의 키인지 STS(`caller-identity`)로 확인해 보여 줍니다.
+- `ncp_profiles(verify=true)`는 각 키가 실제로 어느 NCP 계정·사용자의 키인지 STS(`caller-identity`)로 확인해 보여 줍니다. STS는 민간 존에만 문서화되어 있어
+  `gov`·`fin` 프로필은 `verify not available in this zone`으로 답합니다.
 
 Ncloud CLI는 `--profile <이름>`으로 같은 프로필을 쓸 수 있습니다.
 
 - 환경변수 `NCLOUD_ACCESS_KEY`·`NCLOUD_SECRET_KEY`·`NCLOUD_ZONE`을 주면 `env-<zone>` 프로필이 추가됩니다.
-- `NCP_MCP_CONFIG`로 설정 파일 위치를 바꿀 수 있습니다.
+  파일에 같은 이름의 프로필이 있으면 환경변수 쪽을 쓰고, `config_warnings`에 그 사실을 알립니다.
+- `NCP_MCP_CONFIG`로 설정 파일 위치를 바꿀 수 있습니다. `ncp_profiles`의 `source`에 실제로 읽은 파일이 나옵니다.
+  `NCP_MCP_CONFIG`로 지정한 파일이 없거나 디렉터리이거나 INI 형식이 깨졌으면(줄 번호와 섹션 이름만 알리고 줄 내용은 보여 주지
+  않음) `disabled`에 이유가 나옵니다.
+- 키 값에 비ASCII 문자·공백·따옴표·제어 문자가 있으면(대개 복사·붙여넣기 실수) 그 프로필을 쓰지 않습니다. 이유에는 어느 키인지만
+  나오고 값은 나오지 않습니다.
+
+## 설정
+
+설정은 모두 서버 프로세스의 환경변수로 합니다.
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `NCP_ALLOW_WRITE` | 꺼짐 | `true`(또는 `1`, `yes`)면 `ncp_write`를 등록 |
+| `NCP_WRITE_ALLOWLIST` | 비어 있음 | 쉼표로 구분한 변경 허용 항목 `[METHOD ]service:action`([안전장치](#안전장치) 참고). 와일드카드 없음 |
+| `NCP_MCP_EXTRA_SERVICES` | 비어 있음 | 목록에 없는 공용 게이트웨이 서비스를 쉼표로 구분한 `zone:service`로 추가([아래](#목록에-없는-서비스) 참고). 존·서비스는 대소문자와 앞뒤 공백을 가리지 않음. 와일드카드 없음 |
+| `NCP_MCP_CONFIG` | `~/.ncloud/configure` | 자격증명 파일 |
+| `NCLOUD_ACCESS_KEY`, `NCLOUD_SECRET_KEY`, `NCLOUD_ZONE` | 없음 | `env-<zone>` 프로필 추가 |
+| `NCP_MCP_AUDIT_LOG` | 꺼짐 | `ncp_write` 호출마다 JSON 한 줄을 덧붙일 파일([쓰기 감사 기록](#쓰기-감사-기록) 참고) |
+| `NCP_MCP_TIMEOUT` | `30` | 요청 하나의 제한 시간(초, 5~120) |
+| `NCP_MCP_RETRIES` | `2` | 조회 요청이 429·5xx·시간 초과·네트워크 오류일 때 추가 시도 횟수(0~5). 변경 요청은 재시도하지 않음 |
+| `NCP_MCP_CONCURRENCY` | `5` | 서버 프로세스 하나의 동시 요청 수, 자동 페이지 이어받기 포함(1~20) |
+| `NCP_MCP_MAX_RESULT_CHARS` | `100000` | 결과 하나의 상한, JSON 글자 수(10,000~2,000,000) |
+
+`NCP_WRITE_ALLOWLIST`와 `NCP_MCP_EXTRA_SERVICES`에서 읽을 수 없는 항목은 조용히 버리지 않고 `ncp_profiles`의
+`config_warnings`에 보여 줍니다.
+
+Claude Code에서는 서버 이름 뒤, `--` 앞에 `-e 이름=값`으로 줍니다.
+
+```sh
+claude mcp add ncloud --scope user \
+  -e NCP_ALLOW_WRITE=true \
+  -e NCP_WRITE_ALLOWLIST="vserver:stopServerInstances,vserver:startServerInstances" \
+  -e NCP_MCP_AUDIT_LOG="$HOME/ncloud-mcp-audit.jsonl" \
+  -- uvx ncloud-mcp-server@0.9.1
+```
+
+다른 클라이언트는 서버 항목에 `"env"`를 넣습니다.
+
+```jsonc
+// .mcp.json
+{
+  "mcpServers": {
+    "ncloud": {
+      "command": "uvx",
+      "args": ["ncloud-mcp-server@0.9.1"],
+      "env": {
+        "NCP_ALLOW_WRITE": "true",
+        "NCP_WRITE_ALLOWLIST": "vserver:stopServerInstances,POST subaccount:/sub-accounts",
+        "NCP_MCP_AUDIT_LOG": "/var/log/ncloud-mcp/audit.jsonl"
+      }
+    }
+  }
+}
+```
+
+변수를 바꾸면 MCP 서버를 다시 시작하세요.
+
+## 쓰기 감사 기록
+
+`NCP_MCP_AUDIT_LOG=<파일>`을 주면 `ncp_write`를 호출할 때마다 그 파일에 JSON 한 줄을 덧붙입니다(기본은 꺼짐).
+
+```json
+{"time": "2026-12-06T01:02:03.456Z", "profile": "mycompany-pub", "zone": "pub", "method": "GET",
+ "target": "ncloud.apigw.ntruss.com/vserver/v2/stopServerInstances",
+ "param_keys": ["regionCode", "serverInstanceNoList"], "body_keys": [],
+ "status": 200, "request_id": "8b1f...", "result": "ok"}
+```
+
+- **파라미터와 바디는 키 이름만 남기고 값은 절대 남기지 않습니다.** 바디에 비밀번호나 초기화 스크립트가 들어갈 수 있기
+  때문입니다. `request_id`는 응답에 NCP `requestId`가 있으면 그 값입니다.
+- `result`는 `ok`(상태 코드 400 미만), `error`(400 이상, 또는 요청을 보내기 전의 네트워크 오류), `unknown`(시간 초과나 보낸 뒤
+  연결이 끊김: NCP가 적용했을 수 있으니 리소스 상태를 확인), `rejected`(보내기 전에 거절, 예: `NCP_WRITE_ALLOWLIST`에 없음) 중
+  하나입니다. 에이전트가 바꾸려 한 것을 모두 남기기 위해 거절된 호출도 기록합니다.
+- 기록을 쓰지 못해도 변경 결과는 그대로이고, 결과에 `audit_warning`이 붙습니다.
+- 조회(`ncp_read`)는 기록하지 않습니다. `ncp_write`로 허용한 비밀값 조회는 기록합니다.
 
 ## 서비스 주소
 
@@ -164,7 +248,8 @@ API 주소가 문서로 확인된 서비스만 넣었습니다(NAVER Cloud API �
 `NCP_MCP_EXTRA_SERVICES="zone:service,..."`(예: `"gov:cdn"`)는 **공용 게이트웨이 서비스만** 추가합니다.
 `https://<존 게이트웨이>/<service>/v2/<action>`으로 같은 서명 방식으로 호출합니다. 호스트·경로·서명 방식이 다른 서비스는
 추가할 수 없습니다. 예를 들어 Object Storage는 자체 호스트의 S3 호환 API라서 이 방법으로 쓸 수 없습니다.
-추가한 서비스에도 읽기 전용·쓰기 규칙은 똑같이 적용됩니다.
+추가한 서비스에도 읽기 전용·쓰기 규칙은 똑같이 적용됩니다. 와일드카드(`gov:*`)는 지원하지 않으며, 읽을 수 없는 항목은
+`ncp_profiles`의 `config_warnings`에 나옵니다.
 
 ## API 가이드 명세
 

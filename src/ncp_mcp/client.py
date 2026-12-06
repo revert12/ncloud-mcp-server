@@ -5,9 +5,12 @@ Paging rules (verified against getServerInstanceList docs and live calls):
   * Without pageNo the API returns the whole list and totalRows is the full count.
   * With pageNo, totalRows is the number of items on THAT page, not the total.
 So: call once without pageNo; if fewer items than totalRows came back, fetch again
-page by page (pageNo=1..N) until a short/empty page, and report whether the result
-is complete. REST services that answer {items, hasNext, page} (Sub Account v1, page
-is 0-based) are followed with page=1..N while hasNext is true.
+page by page (pageNo=1..N, N from totalRows and the page size) and report whether the
+result is complete. Those pages are requested together (at most NCP_MCP_CONCURRENCY at a
+time, the process-wide limit) and merged in page order; the merge stops at a failed,
+repeated or differently shaped page, and the result is marked incomplete. REST services
+that answer {items, hasNext, page} (Sub Account v1, page is 0-based) are followed one page
+at a time with page=1..N while hasNext is true: the number of pages is not known ahead.
 
 List detection, `fields` projection and result size capping live in shape.py.
 """
@@ -25,7 +28,15 @@ import httpx
 
 from . import docs, endpoints, guard
 from .config import Profile
-from .shape import cap_result, find_list, find_page, find_rest_page, project, to_table
+from .shape import (
+    as_count,
+    cap_result,
+    find_list,
+    find_page,
+    find_rest_page,
+    project,
+    to_table,
+)
 from .signer import signed_headers
 
 
@@ -63,6 +74,24 @@ async def _sleep(seconds: float) -> None:  # patched in tests
 
 class CallError(Exception):
     """Error safe to show to the model (never contains credentials)."""
+
+
+class SendError(CallError):
+    """A request that failed in transport (no HTTP response).
+
+    ``maybe_applied`` is true when the request may have reached NCP and was not retried, so a
+    write's outcome is unknown. ``target`` is 'host/path' (no query string).
+    """
+
+    def __init__(self, message: str, maybe_applied: bool, target: str) -> None:
+        super().__init__(message)
+        self.maybe_applied = maybe_applied
+        self.target = target
+
+
+# Transport errors raised before the request left this process: it cannot have reached NCP.
+_NOT_SENT = (httpx.ConnectError, httpx.ProxyError, httpx.UnsupportedProtocol,
+             httpx.LocalProtocolError)
 
 
 def flatten_params(params: dict[str, Any] | None) -> list[tuple[str, str]]:
@@ -109,9 +138,13 @@ def _build_path(base: str, action: str) -> str:
 
 def _retry_after(resp: httpx.Response | None, attempt: int) -> float:
     if resp is not None:
-        ra = resp.headers.get("Retry-After", "")
-        if ra.isdigit():
-            return min(float(ra), MAX_BACKOFF)
+        ra = resp.headers.get("Retry-After", "").strip()
+        # isdigit() is also true for digits such as '²' that float() rejects.
+        if ra.isascii() and ra.isdigit():
+            try:
+                return min(float(ra), MAX_BACKOFF)
+            except ValueError:
+                pass
     return min(0.5 * (2 ** attempt) + random.uniform(0, 0.3), MAX_BACKOFF)
 
 
@@ -124,8 +157,12 @@ async def _send(
     query: list[tuple[str, str]],
     body: Any,
     retry: bool = False,
-) -> tuple[int, Any, int]:
-    """Send one signed request. Returns (status, payload, attempts)."""
+) -> tuple[int, Any, int, bool]:
+    """Send one signed request. Returns (status, payload, attempts, cut).
+
+    ``cut`` is true when the body was not JSON and was cut to MAX_ERROR_BODY characters.
+    Transport failures raise SendError.
+    """
     qs = urlencode(query, quote_via=quote, safe="")
     uri = path + ("?" + qs if qs else "")
     content = None
@@ -150,27 +187,37 @@ async def _send(
                 await _sleep(_retry_after(None, attempts))
                 continue
             if retry:
-                raise CallError(f"timeout after {attempts} attempt(s)") from None
-            raise CallError(
+                raise SendError(f"timeout after {attempts} attempt(s)", False, host + path) from None
+            raise SendError(
                 "timeout: the request may or may not have been applied by NCP. "
-                "Check the resource state before sending it again."
+                "Check the resource state before sending it again.", True, host + path
             ) from None
         except httpx.HTTPError as exc:
             if retry and attempts < max_attempts and isinstance(exc, httpx.TransportError):
                 await _sleep(_retry_after(None, attempts))
                 continue
-            raise CallError(f"network error: {type(exc).__name__}") from None
+            name = type(exc).__name__
+            if not retry and not isinstance(exc, _NOT_SENT):
+                # The connection broke after the request may have been sent (ReadError,
+                # RemoteProtocolError, a body that cannot be decoded, ...): like a timeout,
+                # the outcome is unknown.
+                raise SendError(
+                    f"network error ({name}) after the request was sent: it may or may not have "
+                    "been applied by NCP. Check the resource state before sending it again.",
+                    True, host + path,
+                ) from None
+            raise SendError(f"network error: {name}", False, host + path) from None
 
         if resp.status_code in RETRY_STATUS and attempts < max_attempts:
             await _sleep(_retry_after(resp, attempts))
             continue
+        cut = False
         try:
             payload: Any = resp.json()
         except ValueError:
-            payload = resp.text[:MAX_ERROR_BODY]
-        if resp.status_code >= 400 and isinstance(payload, str):
-            payload = payload[:MAX_ERROR_BODY]
-        return resp.status_code, payload, attempts
+            text = resp.text
+            payload, cut = text[:MAX_ERROR_BODY], len(text) > MAX_ERROR_BODY
+        return resp.status_code, payload, attempts, cut
 
 
 # Paging parameters and their lowest valid value (pageNo 0 = first page; page is 0-based).
@@ -225,6 +272,9 @@ async def call(
     all its results to the top); write mode keeps 'request' as the full URL and 'read_only'.
     'paging' is left out when the first response held the whole list (it says nothing then).
     """
+    if mode not in ("read", "write"):
+        # Every guard below depends on the mode: an unknown one must not skip them.
+        raise CallError(f"unknown mode {mode!r}")
     if not isinstance(service, str) or not isinstance(method, str):
         raise CallError("service and method must be strings")
     _check_inputs(params, fields, body)
@@ -234,9 +284,10 @@ async def call(
         raise CallError("table must be true or false (JSON boolean, not a string)")
     if table and not fields:
         raise CallError("table=true needs 'fields': they are the table's columns")
+    params = dict(params or {})
     for key, lowest in PAGING_PARAMS.items():
-        if params and key in params:
-            _int_param(params, key, lowest)
+        if key in params and _int_param(params, key, lowest) is None:
+            del params[key]  # None or "": not given (an empty 'pageNo=' is not sent either)
     method = method.upper()
     if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
         raise CallError(f"unsupported method {method}")
@@ -252,7 +303,8 @@ async def call(
     path = _build_path(base, action)
     rel = path[len(base.rstrip("/")):]
     shared = endpoints.is_shared(profile.zone, service)
-    read_only = guard.is_read_only(method, rel, shared)
+    why_write = guard.write_reason(method, rel, shared)
+    read_only = why_write is None
     sensitive = guard.is_sensitive(rel)
     if mode == "read" and sensitive:
         raise CallError(
@@ -261,14 +313,14 @@ async def call(
             f"adding '{service}:{action.strip()}' to NCP_WRITE_ALLOWLIST."
         )
     if mode == "read" and not read_only:
-        raise CallError(
-            f"blocked: {method} {path} is classified as a write operation. "
-            "ncp_read only accepts GET actions proven read-only: on shared-gateway "
-            "services a single camelCase name starting with a read verb "
-            f"({', '.join(sorted(guard.READ_VERBS))}), e.g. 'getServerInstanceList'. "
-            "Writes go through ncp_write (available only when the server runs with "
-            "NCP_ALLOW_WRITE=true)."
-        )
+        msg = (f"blocked: {method} {path} is classified as a write operation: {why_write}. "
+               "ncp_read only accepts GET actions proven read-only. Writes go through ncp_write "
+               "(available only when the server runs with NCP_ALLOW_WRITE=true).")
+        if not shared and method == "GET":
+            msg += (" If this GET really only reads (for example a resource with a camelCase "
+                    f"name), call it with ncp_write after adding '{service}:{action.strip()}' "
+                    "to NCP_WRITE_ALLOWLIST.")
+        raise CallError(msg)
     if mode == "write":
         if read_only and not sensitive:
             raise CallError(f"{method} {path} is read-only; use ncp_read instead.")
@@ -278,20 +330,24 @@ async def call(
             entry = guard.write_key(method, service, action)
             if method == "GET" or (shared and method == "POST"):
                 entry = entry.split(" ", 1)[1]  # GET/POST on the shared gateway: no method needed
+            unread = guard.write_allowlist_problems()
             raise CallError(
                 f"blocked: '{entry}' is not in NCP_WRITE_ALLOWLIST. Each write action must be "
                 "allowed explicitly, with its HTTP method unless it is GET "
                 "(e.g. 'vserver:stopServerInstances', 'POST subaccount:/sub-accounts')."
+                + (f" Note: {len(unread)} NCP_WRITE_ALLOWLIST "
+                   f"entr{'y was' if len(unread) == 1 else 'ies were'} not recognized; see "
+                   "config_warnings in ncp_profiles." if unread else "")
             )
 
-    params = dict(params or {})
     if (endpoints.is_shared(profile.zone, service) or service in endpoints.JSON_PARAM_SERVICES) \
             and "responseFormatType" not in params:
         params["responseFormatType"] = "json"
 
-    status, data, attempts = await _send(
+    status, data, attempts, cut = await _send(
         http, profile, host, method, path, flatten_params(params), body, retry=read_only
     )
+    limit = max_chars or MAX_RESULT_CHARS
     result: dict[str, Any] = {"profile": profile.name, "zone": profile.zone}
     if mode == "write":
         # One result per write: keep the full URL in one string and the read/write class
@@ -305,12 +361,17 @@ async def call(
         result["status"] = status
     if attempts > 1:
         result["attempts"] = attempts
+    if cut:
+        result["truncated"] = {"returned": None, "total": None,
+                               "reason": f"the response is not JSON; only its first "
+                                         f"{MAX_ERROR_BODY:,} characters are kept"}
     if status >= 400:
         result["error"] = data
         if status in (400, 404):
             hint = docs.hint(profile.zone, service, rel)
             if hint:
                 result["hint"] = hint
+        cap_result(result, limit, field="error")
         return result
 
     paging: dict[str, Any] | None = None
@@ -337,11 +398,45 @@ async def call(
                                      "has no single list to filter (data is returned whole)")
     result["data"] = data
     # Measured with 'paging' still in place, so trimming sees the fields it may set.
-    cap_result(result, max_chars or MAX_RESULT_CHARS, rows)
+    cap_result(result, limit, rows)
     p = result.get("paging")
     if p and p["complete"] is True and not p["auto"]:
         del result["paging"]  # whole list in the first response: one page, nothing to report
     return result
+
+
+def _summary(body: Any, limit: int = 200) -> str:
+    """A short text of an error body for a 'reason' (the API's own error, no request data)."""
+    text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, default=str)
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+async def _get_page(
+    http: httpx.AsyncClient, profile: Profile, host: str, method: str, path: str,
+    query: dict[str, Any],
+) -> tuple[int, Any, str | None]:
+    """One page request: (status, body, None), or (0, None, error) when it failed in transport."""
+    try:
+        st, more, _, _ = await _send(http, profile, host, method, path, flatten_params(query),
+                                     None, retry=True)
+    except CallError as exc:
+        return 0, None, str(exc)
+    except Exception as exc:  # noqa: BLE001 - keep what the other pages returned
+        return 0, None, f"internal error ({type(exc).__name__})"
+    return st, more, None
+
+
+def _page_failure(page_no: int, st: int, more: Any, err: str | None) -> str | None:
+    if err is not None:
+        return f"page {page_no} failed: {err}"
+    if st >= 400:
+        return f"page {page_no} failed with HTTP {st}: {_summary(more)}"
+    return None
+
+
+def _total_problem(node: dict, key: str) -> str:
+    return (f"{key} is not a count ({_summary(node.get(key), 40)}); "
+            "completeness unknown")
 
 
 async def _paginate(
@@ -359,47 +454,66 @@ async def _paginate(
     if page:
         node, list_key, total = page
         got = len(node[list_key])
-        if "pageNo" in params:
+        if _int_param(params, "pageNo", 0) is not None:
             return {"_data": data, "auto": False, "complete": False, "pages": 1,
                     "returned": got, "total": None,
                     "reason": "pageNo was given: this is one page only and totalRows counts "
                               "only the items on this page"}
+        if total is None:
+            return {"_data": data, "auto": False, "complete": None, "pages": 1,
+                    "returned": got, "total": None, "reason": _total_problem(node, "totalRows")}
         if got >= total:
             return {"_data": data, "auto": False, "complete": True, "pages": 1,
                     "returned": got, "total": total}
         if not paginate:
             return {"_data": data, "auto": False, "complete": False, "pages": 1,
                     "returned": got, "total": total, "reason": "paginate=false"}
-        # Server returned fewer than totalRows: refetch consistently page by page.
+        # Server returned fewer than totalRows: refetch consistently page by page. The page
+        # count is known, so the pages are requested together; _send keeps the process-wide
+        # limit on requests in flight and retries each page on 429/5xx/timeouts.
         size = max(1, min(_int_param(params, "pageSize") or got or 100, MAX_PAGE_SIZE))
+        needed = -(-total // size)
+        count = min(needed, MAX_PAGES)
+        fetched = await asyncio.gather(*(
+            _get_page(http, profile, host, method, path, dict(params, pageNo=n, pageSize=size))
+            for n in range(1, count + 1)))
         items: list = []
-        pages = 0
         reason = None
-        for page_no in range(1, MAX_PAGES + 1):
-            q = dict(params, pageNo=page_no, pageSize=size)
-            st, more, _ = await _send(http, profile, host, method, path, flatten_params(q), None, retry=True)
-            pages += 1
-            if st >= 400:
-                reason = f"page {page_no} failed with HTTP {st}"
+        prev: list | None = None
+        for page_no, (st, more, err) in enumerate(fetched, start=1):
+            reason = _page_failure(page_no, st, more, err)
+            if reason:
                 break
             nxt = find_page(more)
-            chunk = nxt[0][nxt[1]] if nxt else []
-            items.extend(chunk)
-            if len(chunk) < size or len(items) >= total:
+            if nxt is None:
+                reason = f"page {page_no} has no list with totalRows"
                 break
-        else:
-            reason = f"stopped at the {MAX_PAGES}-page limit"
+            if nxt[1] != list_key:
+                reason = f"page {page_no} returned '{nxt[1]}' instead of '{list_key}'"
+                break
+            chunk = nxt[0][nxt[1]]
+            if chunk and chunk == prev:
+                reason = (f"page {page_no} repeated page {page_no - 1} "
+                          "(the API may have ignored pageNo)")
+                break
+            items.extend(chunk)
+            prev = chunk
+            if len(chunk) < size:
+                break
+        if reason is None and len(items) > total:
+            reason = f"more items ({len(items)}) than totalRows ({total}) were returned"
         if reason is None and len(items) < total:
-            reason = "fewer items than totalRows were returned"
+            reason = (f"stopped at the {MAX_PAGES}-page limit" if needed > MAX_PAGES
+                      else "fewer items than totalRows were returned")
         node[list_key] = items
         node["totalRows"] = total
-        return {"_data": data, "auto": True, "complete": reason is None, "pages": pages,
+        return {"_data": data, "auto": True, "complete": reason is None, "pages": count,
                 "returned": len(items), "total": total, **({"reason": reason} if reason else {})}
 
     if find_rest_page(data):
         items = list(data["items"])
-        total = data.get("totalItems") if isinstance(data.get("totalItems"), int) else None
-        if "page" in params:
+        total = as_count(data.get("totalItems"))
+        if _int_param(params, "page", 0) is not None:
             return {"_data": data, "auto": False, "complete": not data["hasNext"], "pages": 1,
                     "returned": len(items), "total": total,
                     **({"reason": "page was given: this is one page only"} if data["hasNext"] else {})}
@@ -409,16 +523,26 @@ async def _paginate(
         if not paginate:
             return {"_data": data, "auto": False, "complete": False, "pages": 1,
                     "returned": len(items), "total": total, "reason": "paginate=false"}
+        # One page at a time: only hasNext says whether another page exists.
         size = min(_int_param(params, "size") or len(items) or 10, MAX_PAGE_SIZE)
         pages, reason, has_next = 1, None, True
+        prev = items
         for page_no in range(1, MAX_PAGES):
-            q = dict(params, page=page_no, size=size)
-            st, more, _ = await _send(http, profile, host, method, path, flatten_params(q), None, retry=True)
+            st, more, err = await _get_page(http, profile, host, method, path,
+                                            dict(params, page=page_no, size=size))
             pages += 1
-            if st >= 400 or not find_rest_page(more):
-                reason = f"page {page_no} failed with HTTP {st}"
+            reason = _page_failure(page_no, st, more, err)
+            if reason:
+                break
+            if not find_rest_page(more):
+                reason = f"page {page_no} has no 'items' list and 'hasNext' flag"
+                break
+            if more["items"] and more["items"] == prev:
+                reason = (f"page {page_no} repeated page {page_no - 1} "
+                          "(the API may have ignored page)")
                 break
             items.extend(more["items"])
+            prev = more["items"]
             has_next = more["hasNext"]
             if not has_next or not more["items"]:
                 break
@@ -438,14 +562,14 @@ async def _paginate(
         node, key = found
         got = len(node[key])
         total_key = next((k for k in ("totalElements", "totalCount", "totalItems", "total")
-                          if isinstance(node.get(k), int) and not isinstance(node.get(k), bool)), None)
+                          if as_count(node.get(k)) is not None), None)
         if total_key is None:
             if len(node) > 1:  # a detail object that holds a list, not a list response
                 return None
             return {"_data": data, "auto": False, "complete": None, "pages": 1,
                     "returned": got, "total": None,
                     "reason": "the response has no total or paging fields; completeness unknown"}
-        total = node[total_key]
+        total = as_count(node[total_key])
         info = {"_data": data, "auto": False, "complete": got >= total, "pages": 1,
                 "returned": got, "total": total}
         if got < total:

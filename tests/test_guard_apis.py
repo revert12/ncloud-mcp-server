@@ -127,3 +127,53 @@ def test_rest_action(source, zone, svc, methods, action):
 def test_sensitive_set_matches_guard():
     flagged = {(s, _key(a)) for _, _, s, _, a in ROWS if guard.is_sensitive(a)}
     assert flagged == SENSITIVE
+
+
+# ---- 0.9.1: a state-changing segment spelled in another case is still a write ---------------
+
+def _camel_segments(rows):
+    for _, zone, svc, methods, action in rows:
+        for seg in action.split("/"):
+            m = re.match(r"([a-z]+)[A-Z]", seg)
+            if m:
+                yield zone, svc, methods, seg, m.group(1)
+
+
+def test_write_verbs_cover_every_verb_in_the_data():
+    # Every first word of a non-read camelCase action is in WRITE_VERBS, except the nouns
+    # 'config' (configGroup) and 'time' (timeZone). A refresh that adds a verb fails here.
+    verbs = {v for *_, v in _camel_segments(ROWS)} - guard.READ_VERBS
+    assert verbs - guard.WRITE_VERBS == {"config", "time"}
+    assert not guard.WRITE_VERBS & guard.READ_VERBS
+
+
+def _variants(seg):
+    return {seg.lower(), seg.upper(), seg[0].upper() + seg[1:], "_" + seg,
+            re.sub(r"([A-Z])", lambda m: "-" + m.group(1).lower(), seg)}
+
+
+@pytest.mark.parametrize("svc,action", sorted(STATE_CHANGING_GETS))
+def test_state_changing_get_in_another_case_is_blocked(svc, action):
+    head, seg, tail = action.rsplit("/", 2)[0], action.split("/")[2], "/1"
+    for variant in _variants(seg):
+        path = f"{head}/{variant}{tail}"
+        assert guard.is_read_only("GET", path) is False, path
+
+
+def test_every_non_read_rest_segment_in_another_case_is_blocked():
+    missed = []
+    for zone, svc, _, seg, verb in _camel_segments(REST):
+        if verb in guard.READ_VERBS | {"config", "time"}:  # reads, and the two nouns
+            continue
+        missed += [(svc, v) for v in _variants(seg) if guard.is_read_only("GET", f"/x/{v}/1")]
+    assert not missed
+
+
+def test_documented_rest_reads_stay_reads_in_another_case():
+    # The case-blind rule only knows verbs NCP actions really start with, so no documented
+    # read becomes a write when written in lowercase or uppercase either.
+    for _, zone, svc, methods, action in REST:
+        if "GET" not in methods or (svc, _key(action)) in STATE_CHANGING_GETS | BLOCKED_READS:
+            continue
+        for variant in (action.lower(), action.upper()):
+            assert guard.is_read_only("GET", variant) is True, (svc, variant)

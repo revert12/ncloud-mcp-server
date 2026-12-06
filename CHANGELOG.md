@@ -7,6 +7,111 @@ your configuration. Those entries are marked **Breaking**.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-06
+
+No tool argument or default changes, and no result field is renamed or removed (new fields
+are listed under Added and Fixed). Some calls that used to pass are now refused because they
+could have changed resources or returned credentials, or could not have worked; they are
+marked **More calls are blocked**. Every API in the API guides (all zones) and the SDK list is
+classified as before.
+
+### Fixed
+- **More calls are blocked (safety).** On REST-style services a GET path segment that starts
+  with a verb NCP's state-changing actions use (`restart`, `stop`, `delete`, ... taken from the
+  API guides and the SDK) is a write in any case and with or without `-`, `_` or `.`:
+  `restartkafkaservice`, `RestartKafkaService`, `RESTARTKAFKASERVICE`, `_restartKafkaService`
+  and `restart-kafka-service` were classified as reads, so `ncp_read` sent them (if NCP matches
+  paths without regard to case, that would restart the service; not verified). Side effect: an
+  undocumented REST read whose segment starts with such a verb (e.g. a `/settings` path, `set`)
+  is refused by `ncp_read` too; documented nouns of this kind (`addons`, `addon-configs`,
+  `import`, `timezone`) pass. Shared-gateway rules are unchanged.
+- **More calls are blocked (safety).** Credential reads are recognized without case, `-`, `_`
+  and per dot-separated part: `kubeconfig.yaml`, `kube-config` and `.kubeconfig` were sent.
+- **More calls are blocked (safety).** An action with a segment that is only dots or ends with a
+  dot (`/clusters/u1/kubeconfig.`, `/sub-accounts/./1`) is invalid: httpx dropped `.` segments,
+  so the path sent differed from the path signed. An action check no longer accepts a trailing
+  newline.
+- **More calls are blocked (safety).** A key with a non-ASCII character (which crashed signing
+  with an internal error), whitespace, a quote or a control character disables its profile, with
+  the reason under `disabled`; the value is never shown.
+- **More calls are blocked (safety).** A `profile` of `""`, `0`, `[]` or another non-string in an
+  `ncp_read` call item (or `""` at the top level or in `ncp_write`) is an error; it used to fall
+  back to the default profile. `null` still means "not given".
+- `client.call` refuses an unknown `mode` instead of skipping every guard (not reachable from
+  the tools).
+- A REST read blocked because of a camelCase segment (`/repository/myRepo`) now says which
+  segment, the REST rule, and how to call it through `ncp_write`; the message described only
+  the shared-gateway rule.
+- Automatic paging (shared gateway) marks the list incomplete (`complete: false` with a reason)
+  when a page repeats the previous one (the API ignored `pageNo`), names another list, holds no
+  list, or the pages add up to more items than `totalRows`. These were reported as complete.
+- A network error or HTTP error on a later page keeps the pages already received, with
+  `complete: false` and the failure (and the API's error body, cut to 200 characters) in
+  `reason`; the whole call used to fail. Sub Account paging no longer says "page 1 failed with
+  HTTP 200" for a page of an unexpected shape.
+- `totalRows` (and `totalElements`, `totalCount`, `totalItems`, `total`) given as a number in a
+  string (`"5"`) is read as a number; before, the result lost its completeness information.
+  A `totalRows` that is not a count (`true`, `"abc"`, `-1`) gives `complete: null` with the
+  reason.
+- `pageNo`, `pageSize`, `page` and `size` of `null` or `""` count as not given (and are not
+  sent); before, `pageNo: null` made the result "one page only".
+- An error response's JSON body is capped like any result (a 300,000-character error body was
+  returned whole). A body that is not JSON and was cut to 2,000 characters now carries
+  `truncated` saying so.
+- A write whose connection breaks after the request may have been sent (`ReadError`,
+  `RemoteProtocolError`, ...; not `ConnectError`) says it may or may not have been applied, as a
+  timeout does.
+- A `Retry-After` header such as `²` no longer ends the call with an internal error.
+- `ncp_read`, `ncp_write` and `ncp_profiles(verify=true)` report an HTTP client that cannot be
+  created (e.g. a SOCKS proxy without `httpx[socks]`) with the cause, instead of the MCP error
+  "Error executing tool". `ncp_profiles` reports a failure to load profiles the same way.
+- `ncp_profiles(verify=true)` reports an unexpected STS answer (HTML, empty body, an array, an
+  object without `id`) as an error instead of `identity: {"id": null, ...}`, and answers
+  `verify not available in this zone` for `gov` and `fin` profiles (no STS there).
+- Credentials file: a file named by `NCP_MCP_CONFIG` that does not exist, or a path that is a
+  directory, is reported under `disabled` (it gave no profiles silently). A parse error gives the
+  line numbers and section, never the line. A missing home directory no longer stops the server
+  from starting: it is reported, and `NCLOUD_*` profiles still work. The "no usable credential
+  profile" error names the file actually used.
+- An invalid `ncloud_zone` / `NCLOUD_ZONE` is shown only when it is a short word; a longer value
+  (a secret pasted into the wrong field) is described by its length, and an invalid
+  `NCLOUD_ZONE` no longer becomes part of the profile name. `access_key` in `ncp_profiles` shows
+  its first four characters only when the key has at least eight.
+
+### Added
+- `ncp_profiles` gives `source`, the credentials file that was read (`null` if none), and
+  `config_warnings` when there is something to report: `NCP_WRITE_ALLOWLIST` and
+  `NCP_MCP_EXTRA_SERVICES` entries that could not be read (no `:`, quotes, `;` between entries,
+  wildcards, an unknown zone or method), verbatim with the reason, and an `env-<zone>` profile
+  that replaces a file profile of the same name. A write refused by the allowlist mentions
+  unrecognized entries. Zone and service in `NCP_MCP_EXTRA_SERVICES` are read without case and
+  surrounding spaces (`PUB : CDN` = `pub:cdn`). Wildcards are not supported (now documented).
+- Write audit log: with `NCP_MCP_AUDIT_LOG=<file>`, each `ncp_write` call appends a JSON line
+  with the time (UTC), profile, zone, method, host and path, the **names** of parameters and
+  body fields (never their values), status, NCP `requestId` and the result (`ok`, `error`,
+  `unknown` for an outcome that may have been applied, `rejected` for a call refused before
+  sending). Off by default. A line that cannot be written adds `audit_warning` to the result and
+  changes nothing else.
+- README: one table of every environment variable with its default (including
+  `NCP_MCP_TIMEOUT`, `NCP_MCP_RETRIES`), and examples for `claude mcp add -e` and `.mcp.json`
+  `"env"`.
+
+### Changed
+- Read requests share one HTTP client for the server's lifetime (opened in the MCP lifespan) and
+  reuse its connections. Measured with a fake gateway: an `ncp_read` call went from 21.6 ms to
+  1.2 ms of client overhead (client setup, not counting the TCP/TLS handshake now saved per
+  call). `ncp_write` still opens a new connection per call: a write is never retried, so a
+  reused connection the gateway had closed would end as "may or may not have been applied".
+- Automatic paging on the shared gateway requests the remaining pages together (within
+  `NCP_MCP_CONCURRENCY`) and merges them in page order; 50 pages remain the limit and each page
+  is still retried on 429/5xx. Measured: 10 pages at 0.2 s each went from 2.3 s to 0.6 s.
+  Sub Account paging (`hasNext`) stays one page at a time.
+- The docs search index is built in a background thread once the server runs (about 0.1 s):
+  a first `ncp_search_docs` after that took 70-170 ms and now takes about 6 ms; server start is
+  unchanged (building it at import would add about 6% to every start).
+- The `ncp_profiles` description says that `verify` works for pub profiles: the tool
+  definitions grew by 30 characters. Tool input schemas are unchanged.
+
 ## [0.9.0] - 2026-12-05
 
 ### Changed
@@ -311,7 +416,8 @@ No git tag exists for this version.
 - Automatic paging and a gateway host allowlist.
 - gitleaks pre-commit hook and GitHub Actions (gitleaks, pytest).
 
-[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.1...v0.8.2

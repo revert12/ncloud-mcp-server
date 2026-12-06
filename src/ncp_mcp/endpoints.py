@@ -17,6 +17,8 @@ from __future__ import annotations
 import os
 import re
 
+from .guard import shown
+
 ZONE_ROOT = {
     "pub": "ntruss.com",
     "gov": "gov-ntruss.com",
@@ -76,19 +78,58 @@ _SPECIAL: dict[str, dict[str, tuple[str, str]]] = {
 # Services whose responses default to XML unless responseFormatType=json is sent.
 JSON_PARAM_SERVICES = frozenset({"billing"})
 
-_SERVICE_RE = re.compile(r"^[a-z][a-z0-9]{1,40}$")
+_SERVICE_RE = re.compile(r"^[a-z][a-z0-9]{1,40}\Z")
 
 
 class NotAllowed(ValueError):
     pass
 
 
+def _parse_extra(item: str) -> tuple[tuple[str, str] | None, str | None]:
+    """((zone, service), None) for a usable 'zone:service' entry, else (None, the reason).
+
+    Zone and service are read without case and surrounding spaces ('PUB : CDN' = 'pub:cdn'),
+    as everywhere else: NCLOUD_ZONE and ncloud_zone are lowercased, and a call's service is
+    lowercased before it is resolved. The shape itself is not guessed at: another separator
+    (';'), quotes or '*' are reported instead of being read some other way.
+    """
+    if "*" in item:
+        return None, "wildcards are not supported; list each zone:service"
+    if any(q in item for q in "\"'"):
+        return None, "remove the quotes around the entry"
+    if ";" in item:
+        return None, "separate entries with ',' (not ';')"
+    z, sep, svc = item.partition(":")
+    if not sep:
+        return None, "no ':' between zone and service (e.g. 'gov:cdn')"
+    z, svc = z.strip().lower(), svc.strip().lower()
+    if z not in ZONE_ROOT:
+        return None, f"unknown zone (expected one of {', '.join(ZONE_ROOT)})"
+    if not _SERVICE_RE.match(svc):
+        return None, ("the service is not a service key (lowercase letters and digits); "
+                      "separate entries with ',' and do not quote them")
+    return (z, svc), None
+
+
 def _extra(zone: str) -> set[str]:
     out = set()
     for item in os.environ.get("NCP_MCP_EXTRA_SERVICES", "").split(","):
-        z, _, s = item.strip().partition(":")
-        if z == zone and _SERVICE_RE.match(s):
-            out.add(s)
+        if item.strip():
+            parsed, _ = _parse_extra(item.strip())
+            if parsed and parsed[0] == zone:
+                out.add(parsed[1])
+    return out
+
+
+def extra_services_problems() -> list[dict[str, str]]:
+    """NCP_MCP_EXTRA_SERVICES entries that were not recognized, verbatim, with the reason."""
+    out = []
+    for item in os.environ.get("NCP_MCP_EXTRA_SERVICES", "").split(","):
+        entry = item.strip()
+        if entry:
+            parsed, why = _parse_extra(entry)
+            if parsed is None:
+                out.append({"setting": "NCP_MCP_EXTRA_SERVICES", "entry": shown(entry), "problem": why})
     return out
 
 
