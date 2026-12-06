@@ -1,5 +1,9 @@
 name: gitleaks
 
+# Every push to any branch of this public repository is scanned, so a leaked secret is
+# reported even before a pull request exists. A pull request from a branch of this
+# repository was already scanned by that push (same commits), so the pull_request run
+# is skipped for it and kept only for forks, whose pushes do not run here.
 on:
   push:
   pull_request:
@@ -9,11 +13,13 @@ permissions:
 
 jobs:
   scan:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

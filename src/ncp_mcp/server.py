@@ -1,12 +1,27 @@
-"""MCP server entry point (stdio)."""
+"""MCP server entry point (stdio).
+
+HTTP clients: read requests (ncp_read, ncp_profiles verify) share one httpx.AsyncClient for
+the server's lifetime (opened in the MCP lifespan), so they reuse its TLS connections instead
+of paying client setup and a new TCP/TLS handshake per tool call. A read that hits a
+keep-alive connection the gateway has closed in the meantime fails in transport and is
+retried (client._send retries reads on transport errors).
+
+ncp_write always opens a new client, and with it a new connection. A write is never retried,
+and a reused connection that turns out to be closed fails with RemoteProtocolError or
+ReadError - which, after the request may have been sent, is reported as "may or may not have
+been applied". A fresh connection keeps that report for real failures; one extra handshake per
+write is negligible next to the human approval a write needs.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import inspect
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -14,9 +29,9 @@ import pydantic_core
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
-from . import __version__, docs, guard
-from .client import MAX_RESULT_CHARS, TIMEOUT, CallError, call
-from .config import LoadResult, Profile, load_profiles
+from . import __version__, audit, docs, endpoints, guard
+from .client import MAX_RESULT_CHARS, TIMEOUT, CallError, SendError, call
+from .config import DEFAULT_PATH, LoadResult, Profile, load_profiles
 
 MAX_CALLS = 50
 MIN_ITEM_CHARS = 5_000  # floor per call, so a 50-call request still says something useful
@@ -32,9 +47,73 @@ PROFILE_NAMES: tuple[str, ...] = tuple(sorted(_STARTUP.profiles))
 ProfileName = Literal[PROFILE_NAMES] if PROFILE_NAMES else str  # type: ignore[valid-type]
 
 _profiles_hint = ", ".join(PROFILE_NAMES) if PROFILE_NAMES else "(none configured)"
+
+
+def _http() -> httpx.AsyncClient:  # patched in tests
+    return httpx.AsyncClient(timeout=TIMEOUT)
+
+
+_shared: httpx.AsyncClient | None = None  # set while the server runs (see _lifespan)
+
+
+def _warm_docs() -> None:
+    """Load the docs spec and build its search index (about 70-170 ms, done once)."""
+    # A damaged spec is reported by ncp_search_docs itself.
+    with contextlib.suppress(Exception):
+        docs.search("server instance list")
+
+
+@asynccontextmanager
+async def _lifespan(_app: Any) -> AsyncIterator[None]:
+    """Open the shared read client when the server starts; close it when it stops.
+
+    The docs search index is built in a worker thread once the server runs, instead of at
+    import (which would add its cost to every start, about 6% of a 1.2 s start, even in
+    sessions that never search) or on the first ncp_search_docs call (which would wait for it).
+    """
+    global _shared
+    try:
+        _shared = _http()
+    except Exception:  # noqa: BLE001 - each read then tries again and reports why it failed
+        _shared = None
+    warm = asyncio.ensure_future(asyncio.to_thread(_warm_docs))
+    try:
+        yield None
+    finally:
+        http, _shared = _shared, None
+        try:
+            if http is not None:
+                await http.aclose()
+        finally:
+            await warm  # at most one index build; leaves no thread running past the server
+
+
+@asynccontextmanager
+async def _reads() -> AsyncIterator[httpx.AsyncClient]:
+    """The client for read requests: the shared one while the server runs, else a new one."""
+    if _shared is not None:
+        yield _shared
+        return
+    try:
+        fresh = _http()
+    except Exception as exc:  # noqa: BLE001
+        raise CallError(_client_error(exc)) from None
+    async with fresh as http:
+        yield http
+
+
+def _client_error(exc: Exception) -> str:
+    # httpx raises ImportError with a fixed install hint (SOCKS proxy without socksio). Other
+    # messages may quote a proxy URL, which can hold a password: only the type is shown.
+    detail = str(exc) if isinstance(exc, ImportError) else type(exc).__name__
+    return (f"cannot create the HTTP client: {detail}. Check the proxy settings "
+            "(HTTPS_PROXY, HTTP_PROXY, ALL_PROXY); a SOCKS proxy needs the httpx[socks] extra.")
+
+
 mcp = MCPServer(
     "ncloud-mcp-server",
     version=__version__,
+    lifespan=_lifespan,
     instructions=(
         "NAVER Cloud Platform (Ncloud) API access through signed generic calls. "
         f"Credential profiles (name ends with its zone pub/gov/fin): {_profiles_hint}. "
@@ -81,8 +160,15 @@ def _tool(annotations: ToolAnnotations) -> Callable[[ToolFn], ToolFn]:
     return register
 
 
+def _check_profile(profile: Any) -> None:
+    """A profile argument is a non-empty string, or absent (None)."""
+    if profile is not None and (not isinstance(profile, str) or not profile.strip()):
+        raise CallError("profile must be a non-empty string (a profile name from ncp_profiles)")
+
+
 def _pick(profile: str | None, res: LoadResult | None = None) -> Profile:
     """Resolve a profile. Pass ``res`` to reuse one config read (ncp_read does)."""
+    _check_profile(profile)
     if res is None:
         res = load_profiles()
     usable = res.profiles
@@ -97,8 +183,9 @@ def _pick(profile: str | None, res: LoadResult | None = None) -> Profile:
         return next(iter(usable.values()))
     if not usable:
         detail = f" problems: {res.problems}" if res.problems else ""
+        where = res.path or f"{DEFAULT_PATH} (or the file NCP_MCP_CONFIG names)"
         raise CallError(
-            "no usable credential profile (see ncp_profiles). Configure ~/.ncloud/configure "
+            f"no usable credential profile (see ncp_profiles). Configure {where} "
             "or NCLOUD_ACCESS_KEY/NCLOUD_SECRET_KEY/NCLOUD_ZONE." + detail
         )
     raise CallError(
@@ -106,61 +193,107 @@ def _pick(profile: str | None, res: LoadResult | None = None) -> Profile:
     )
 
 
-def _http() -> httpx.AsyncClient:  # patched in tests
-    return httpx.AsyncClient(timeout=TIMEOUT)
-
-
 def _unexpected(exc: Exception) -> dict[str, Any]:
     # Never echo request details: only the exception type.
     return {"error": f"internal error ({type(exc).__name__}); the request was not completed"}
 
 
-async def _run(profile: str | None, **kwargs: Any) -> dict[str, Any]:
+async def _write(profile: str | None, service: Any, action: Any, method: Any, params: Any,
+                 body: Any) -> dict[str, Any]:
+    """Run one ncp_write call on a new connection (see the module docstring) and audit it."""
+    picked: Profile | None = None
+    target = f"{service}:{action}" if isinstance(service, str) and isinstance(action, str) else None
+    status: int | None = None
+    request_id: str | None = None
+    outcome = "rejected"  # until a request is sent
     try:
-        if profile is not None and not isinstance(profile, str):
-            raise CallError("profile must be a string")
-        p = _pick(profile)
-        async with _http() as http:
-            return await call(http, p, **kwargs)
+        picked = _pick(profile)
+        try:
+            fresh = _http()
+        except Exception as exc:  # noqa: BLE001
+            raise CallError(_client_error(exc)) from None
+        async with fresh as http:
+            out = await call(http, picked, service, action, method, params, body,
+                             paginate=False, mode="write")
+        status = out["status"]
+        target = out["request"].split(" ", 1)[1].removeprefix("https://")
+        request_id = audit.request_id(out.get("data", out.get("error")))
+        outcome = "ok" if status < 400 else "error"
+    except SendError as exc:
+        out = {"error": str(exc)}
+        target = exc.target
+        outcome = "unknown" if exc.maybe_applied else "error"
     except CallError as exc:
-        return {"error": str(exc)}
+        out = {"error": str(exc)}
     except Exception as exc:  # noqa: BLE001 - keep the MCP server alive
-        return _unexpected(exc)
+        out = _unexpected(exc)
+        outcome = "unknown"  # it may have failed after sending
+    warning = audit.record(
+        profile=picked.name if picked else profile, zone=picked.zone if picked else None,
+        method=method, target=target, params=params, body=body, status=status,
+        request_id=request_id, result=outcome,
+    )
+    if warning:
+        out["audit_warning"] = warning
+    return out
 
 
 @_tool(READ_ONLY)
 async def ncp_profiles(verify: bool = False) -> dict[str, Any]:
     """List usable credential profiles, disabled profiles with the reason, and whether writes are enabled.
 
-    Secrets are never returned. With verify=true, each usable profile is checked against
-    NCP STS (GET /api/v1/caller-identity) and the key owner's account id, login alias and
-    user type (Customer = main account, Sub = sub account, Role) are shown.
+    Secrets are never returned. With verify=true (pub profiles only: NCP STS), each usable
+    profile is checked against NCP STS (GET /api/v1/caller-identity) and the key owner's
+    account id, login alias and user type (Customer = main account, Sub = sub account, Role)
+    are shown.
     """
-    res = load_profiles()
+    try:
+        res = load_profiles()
+    except Exception as exc:  # noqa: BLE001 - keep the MCP server alive
+        return _unexpected(exc)
     out: dict[str, Any] = {
         "version": __version__,
         "write_allowed": guard.write_allowed(),
+        "source": res.source,
         "profiles": [p.public_view() for p in res.profiles.values()],
         "disabled": res.problems,
     }
+    warnings = (res.warnings + endpoints.extra_services_problems()
+                + guard.write_allowlist_problems())
+    if warnings:
+        out["config_warnings"] = warnings
     if set(res.profiles) != set(PROFILE_NAMES):
         out["note"] = "profiles changed since startup; restart the MCP server to refresh the tool schema"
     if verify and res.profiles:
-        async with _http() as http:
 
-            async def who(p: Profile) -> dict[str, Any]:
-                try:
-                    r = await call(http, p, "sts", "/caller-identity", paginate=False)
-                except CallError as exc:
-                    return {"error": str(exc)}
-                except Exception as exc:  # noqa: BLE001
-                    return _unexpected(exc)
-                if r["status"] >= 400:
-                    return {"error": {"status": r["status"], "body": r.get("error")}}
-                d = r["data"] if isinstance(r["data"], dict) else {}
-                return {k: d.get(k) for k in ("id", "loginAlias", "userType")}
+        async def who(http: httpx.AsyncClient, p: Profile) -> dict[str, Any]:
+            if "sts" not in endpoints.allowed_services(p.zone):
+                return {"error": f"verify not available in this zone ({p.zone}): NCP STS "
+                                 "caller-identity is documented for pub only"}
+            try:
+                r = await call(http, p, "sts", "/caller-identity", paginate=False)
+            except CallError as exc:
+                return {"error": str(exc)}
+            except Exception as exc:  # noqa: BLE001
+                return _unexpected(exc)
+            if r["status"] >= 400:
+                return {"error": {"status": r["status"], "body": r.get("error")}}
+            d = r.get("data")
+            if not isinstance(d, dict) or d.get("id") in (None, ""):
+                kind = ("an empty body" if d in ("", None) else "a body that is not JSON"
+                        if isinstance(d, str) else f"a JSON {type(d).__name__}"
+                        if not isinstance(d, dict) else "a JSON object without 'id'")
+                return {"error": f"unexpected STS response (HTTP {r['status']}): {kind}; "
+                                 "the key owner could not be confirmed"}
+            return {k: d.get(k) for k in ("id", "loginAlias", "userType")}
 
-            ids = await asyncio.gather(*(who(p) for p in res.profiles.values()))
+        try:
+            async with _reads() as http:
+                ids = await asyncio.gather(*(who(http, p) for p in res.profiles.values()))
+        except CallError as exc:
+            ids = [{"error": str(exc)}] * len(res.profiles)
+        except Exception as exc:  # noqa: BLE001
+            ids = [_unexpected(exc)] * len(res.profiles)
         for view, ident in zip(out["profiles"], ids):
             view["identity"] = ident
     return out
@@ -266,9 +399,9 @@ async def ncp_read(
             unknown = set(item) - allowed_keys
             if unknown:
                 raise CallError(f"unknown keys {sorted(unknown)} (ncp_read is read-only; no method/body)")
-            item_profile = item.get("profile") or profile
-            if item_profile is not None and not isinstance(item_profile, str):
-                raise CallError("profile must be a string")
+            # A null item profile means "not given"; any other value must be a profile name.
+            item_profile = item["profile"] if item.get("profile") is not None else profile
+            _check_profile(item_profile)
             paginate = item.get("paginate", True)
             if not isinstance(paginate, bool):
                 raise CallError("paginate must be true or false (JSON boolean, not a string)")
@@ -285,8 +418,13 @@ async def ncp_read(
             r = _unexpected(exc)
         return {"index": idx, **r}
 
-    async with _http() as http:
-        results = await asyncio.gather(*(one(http, i, c) for i, c in enumerate(calls)))
+    try:
+        async with _reads() as http:
+            results = await asyncio.gather(*(one(http, i, c) for i, c in enumerate(calls)))
+    except CallError as exc:
+        return {"error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - keep the MCP server alive
+        return _unexpected(exc)
     failed = sum(1 for r in results if "error" in r)
     out: dict[str, Any] = {"count": len(results), "failed": failed}
     # A value every result that carries it shares is given once, at the top. Results without
@@ -326,10 +464,7 @@ async def ncp_write(
         body: JSON body for REST-style services.
         profile: Credential profile. Required when more than one profile exists.
     """
-    return await _run(
-        profile, service=service, action=action, method=method, params=params,
-        body=body, paginate=False, mode="write",
-    )
+    return await _write(profile, service, action, method, params, body)
 
 
 if guard.write_allowed():

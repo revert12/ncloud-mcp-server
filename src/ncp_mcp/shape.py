@@ -8,21 +8,41 @@ returns them as columns and rows), and cap_result trims a result to a character 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 
-def find_page(data: Any) -> tuple[dict, str, int] | None:
-    """Locate {totalRows, <x>List} inside a shared-gateway response."""
+def as_count(value: Any) -> int | None:
+    """A count from a response: an int, or a string of ASCII digits ("5"); else None.
+
+    bool is not a count (True is an int in Python), nor is a negative number or a float
+    with a fraction.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        return int(value) if value.is_integer() and value >= 0 else None
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,18}", value.strip()):
+        return int(value)
+    return None
+
+
+def find_page(data: Any) -> tuple[dict, str, int | None] | None:
+    """Locate {totalRows, <x>List} inside a shared-gateway response.
+
+    The total is None when totalRows is present but not a count (see as_count).
+    """
     if not isinstance(data, dict):
         return None
     candidates = [data] + [v for v in data.values() if isinstance(v, dict)]
     for node in candidates:
-        total = node.get("totalRows")
-        if not isinstance(total, int):
+        if "totalRows" not in node or isinstance(node["totalRows"], (dict, list)):
             continue
         lists = [k for k, v in node.items() if isinstance(v, list)]
         if len(lists) == 1:
-            return node, lists[0], total
+            return node, lists[0], as_count(node["totalRows"])
     return None
 
 
@@ -83,8 +103,10 @@ def _json_len(value: Any) -> int:
 
 
 def cap_result(result: dict[str, Any], limit: int,
-               target: tuple[dict, str] | None = None) -> None:
-    """Trim result['data'] in place so the whole result stays within ``limit`` characters.
+               target: tuple[dict, str] | None = None, field: str = "data") -> None:
+    """Trim result[field] in place so the whole result stays within ``limit`` characters.
+
+    ``field`` is 'data' for a response body and 'error' for an error body.
 
     List responses keep as many leading items as fit; anything else is replaced by its
     JSON text cut to fit. The result then carries 'truncated' with the reason. When a list
@@ -94,7 +116,7 @@ def cap_result(result: dict[str, Any], limit: int,
     """
     if _json_len(result) <= limit:
         return
-    data = result.get("data")
+    data = result.get(field)
     node, key = target or find_list(data) or (None, None)
 
     hint = ("result exceeded {limit} characters; request fewer columns with 'fields' "
@@ -139,9 +161,9 @@ def cap_result(result: dict[str, Any], limit: int,
     lo, hi = 0, len(text)
     while lo < hi:  # longest prefix that fits once re-encoded (quotes get escaped)
         mid = (lo + hi + 1) // 2
-        result["data"] = text[:mid]
+        result[field] = text[:mid]
         if _json_len(result) <= limit:
             lo = mid
         else:
             hi = mid - 1
-    result["data"] = text[:lo]
+    result[field] = text[:lo]

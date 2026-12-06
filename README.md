@@ -13,7 +13,7 @@ The tool definitions are small, so connecting the server costs almost no convers
 
 | Tool | Description |
 |---|---|
-| `ncp_profiles` | Usable profiles and zones, profiles disabled by the rules (with the reason), and whether writes are enabled. With `verify=true`, shows who owns each key (account ID, login alias, main/sub account). Secrets are never returned |
+| `ncp_profiles` | Usable profiles and zones, profiles disabled by the rules (with the reason), whether writes are enabled, the credentials file read, and configuration entries that could not be read. With `verify=true` (pub profiles), shows who owns each key (account ID, login alias, main/sub account). Secrets are never returned |
 | `ncp_search_docs` | Finds actions by name or words (English or Korean) in the bundled API guide spec. Works offline, no credentials |
 | `ncp_get_doc` | Shows an action's HTTP method, parameters (type, required, allowed values, defaults) and guide page, and whether `ncp_read` or `ncp_write` runs it. Works offline, no credentials |
 | `ncp_read` | 1 to 50 **read-only** API calls, run 5 at a time. Handles signing, `responseFormatType=json`, list parameter expansion, automatic paging, and `fields` to return only the fields you need. A failed item does not affect the others |
@@ -51,9 +51,15 @@ ncp_read(calls=[
   only if it is a single path segment in camelCase starting with a read verb (`getServerInstanceList`).
   Anything else, such as `terminateserverinstances`, `TerminateServerInstances` or
   `terminateServerInstances/x`, is treated as a write and blocked.
+- On REST-style services a GET is a write when any path segment starts with a verb that NCP's
+  state-changing actions use (`restart`, `stop`, `delete`, ... taken from the API guides and the SDK),
+  in any case and with or without `-` and `_`: `restartKafkaService`, `restartkafkaservice`,
+  `RESTARTKAFKASERVICE` and `restart-kafka-service` are all blocked. A camelCase segment that does not
+  start with a read verb is a write too, so a resource whose name is camelCase (`/repository/myRepo`)
+  is refused by `ncp_read`; the error names the segment and how to call it through `ncp_write`.
 - **Read actions that return secrets** (`getRootPassword`, `getRootPasswordServerInstanceList`, the NKS
-  `kubeconfig`) are blocked in `ncp_read`. If you really need one, add it to
-  `NCP_WRITE_ALLOWLIST` and call it with `ncp_write`.
+  `kubeconfig`) are blocked in `ncp_read`, also when spelled `kubeconfig.yaml`, `kube-config` or in
+  another case. If you really need one, add it to `NCP_WRITE_ALLOWLIST` and call it with `ncp_write`.
 - Writes are possible only through `ncp_write`, which appears only when the server runs with
   `NCP_ALLOW_WRITE=true`. Each action must also be listed in `NCP_WRITE_ALLOWLIST` (comma separated).
   Write requests are never retried.
@@ -63,6 +69,9 @@ ncp_read(calls=[
     `DELETE subaccount:/sub-accounts/123`. An entry without a method allows GET only,
     and allowing POST on a path does not allow DELETE on it.
   - If you used an entry like `subaccount:/sub-accounts` for POST with 0.5.x or earlier, add the method.
+  - **Wildcards are not supported** (`vserver:*` matches nothing): list each action. Entries that cannot be
+    read (no `:`, quotes, `;` instead of `,`, an unknown method) are listed under `config_warnings` in
+    `ncp_profiles`, verbatim with the reason.
 - Callable services are limited to a per-zone allowlist (`src/ncp_mcp/endpoints.py`, based on the official
   NCP API docs). To use a service that is not listed, add it explicitly, e.g. `NCP_MCP_EXTRA_SERVICES="gov:cdn"` (shared-gateway services only; see
   [Services that are not listed](#services-that-are-not-listed)).
@@ -85,7 +94,7 @@ Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/).
 **Claude Code**: register it with one command.
 
 ```sh
-claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.0
+claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.1
 ```
 
 `--scope` picks where it is registered.
@@ -103,13 +112,13 @@ Check with `claude mcp list`; remove with `claude mcp remove ncloud`.
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.9.0"]
+      "args": ["ncloud-mcp-server@0.9.1"]
     }
   }
 }
 ```
 
-Pinning a version (`@0.9.0`) is recommended. The package is published on [PyPI](https://pypi.org/project/ncloud-mcp-server/).
+Pinning a version (`@0.9.1`) is recommended. The package is published on [PyPI](https://pypi.org/project/ncloud-mcp-server/).
 
 ## Credentials
 
@@ -134,12 +143,89 @@ ncloud_zone = gov
 - With two or more profiles, every call must name its `profile`. There is no default profile.
 - Usable profile names are written into the tool definitions as choices when the server starts.
   Restart the MCP server after changing profiles.
-- `ncp_profiles(verify=true)` asks STS (`caller-identity`) which NCP account and user each key really belongs to.
+- `ncp_profiles(verify=true)` asks STS (`caller-identity`) which NCP account and user each key really belongs to. STS is documented for the public zone only, so
+  `gov` and `fin` profiles answer `verify not available in this zone`.
 
 The Ncloud CLI can use the same profiles with `--profile <name>`.
 
 - Setting the environment variables `NCLOUD_ACCESS_KEY`, `NCLOUD_SECRET_KEY` and `NCLOUD_ZONE` adds an `env-<zone>` profile.
-- `NCP_MCP_CONFIG` changes the location of the config file.
+  If the file has a profile of the same name, the environment variables win and `config_warnings` says so.
+- `NCP_MCP_CONFIG` changes the location of the config file. `ncp_profiles` shows the file it read as `source`;
+  a file named by `NCP_MCP_CONFIG` that is missing, a directory, or not valid INI (with the line number and
+  section, never the line itself) is reported under `disabled`.
+- A key with a non-ASCII character, whitespace, a quote or a control character disables its profile
+  (usually a copy-and-paste error); the reason names the key, never its value.
+
+## Configuration
+
+All settings are environment variables of the server process.
+
+| Variable | Default | Description |
+|---|---|---|
+| `NCP_ALLOW_WRITE` | off | `true` (or `1`, `yes`) registers `ncp_write` |
+| `NCP_WRITE_ALLOWLIST` | empty | Comma-separated write entries, `[METHOD ]service:action` (see [Safety](#safety)). No wildcards |
+| `NCP_MCP_EXTRA_SERVICES` | empty | Comma-separated `zone:service` entries for shared-gateway services that are not listed (see [below](#services-that-are-not-listed)). Zone and service are read without case and spaces. No wildcards |
+| `NCP_MCP_CONFIG` | `~/.ncloud/configure` | Credentials file |
+| `NCLOUD_ACCESS_KEY`, `NCLOUD_SECRET_KEY`, `NCLOUD_ZONE` | unset | Add the profile `env-<zone>` |
+| `NCP_MCP_AUDIT_LOG` | off | File to append one JSON line per `ncp_write` call (see [Write audit log](#write-audit-log)) |
+| `NCP_MCP_TIMEOUT` | `30` | Seconds per request (5-120) |
+| `NCP_MCP_RETRIES` | `2` | Extra attempts for reads on 429, 5xx, timeouts and network errors (0-5). Writes are never retried |
+| `NCP_MCP_CONCURRENCY` | `5` | Requests in flight per server process, automatic paging included (1-20) |
+| `NCP_MCP_MAX_RESULT_CHARS` | `100000` | Upper bound on one result, in characters of JSON (10,000-2,000,000) |
+
+Entries of `NCP_WRITE_ALLOWLIST` and `NCP_MCP_EXTRA_SERVICES` that cannot be read are not dropped silently:
+`ncp_profiles` lists them under `config_warnings`.
+
+Claude Code: give each variable as `-e NAME=value` after the server name and before `--`.
+
+```sh
+claude mcp add ncloud --scope user \
+  -e NCP_ALLOW_WRITE=true \
+  -e NCP_WRITE_ALLOWLIST="vserver:stopServerInstances,vserver:startServerInstances" \
+  -e NCP_MCP_AUDIT_LOG="$HOME/ncloud-mcp-audit.jsonl" \
+  -- uvx ncloud-mcp-server@0.9.1
+```
+
+Other clients: add an `"env"` object to the server entry.
+
+```jsonc
+// .mcp.json
+{
+  "mcpServers": {
+    "ncloud": {
+      "command": "uvx",
+      "args": ["ncloud-mcp-server@0.9.1"],
+      "env": {
+        "NCP_ALLOW_WRITE": "true",
+        "NCP_WRITE_ALLOWLIST": "vserver:stopServerInstances,POST subaccount:/sub-accounts",
+        "NCP_MCP_AUDIT_LOG": "/var/log/ncloud-mcp/audit.jsonl"
+      }
+    }
+  }
+}
+```
+
+Restart the MCP server after changing a variable.
+
+## Write audit log
+
+With `NCP_MCP_AUDIT_LOG=<file>`, every `ncp_write` call appends one JSON line to the file (it is off by default):
+
+```json
+{"time": "2026-12-06T01:02:03.456Z", "profile": "mycompany-pub", "zone": "pub", "method": "GET",
+ "target": "ncloud.apigw.ntruss.com/vserver/v2/stopServerInstances",
+ "param_keys": ["regionCode", "serverInstanceNoList"], "body_keys": [],
+ "status": 200, "request_id": "8b1f...", "result": "ok"}
+```
+
+- **Only the names of parameters and body fields are written, never their values**: a body can hold a
+  password or an init script. `request_id` is NCP's `requestId` when the response has one.
+- `result` is `ok` (status below 400), `error` (status 400 or above, or a network error before the
+  request was sent), `unknown` (timeout or a connection that broke after sending: NCP may have applied
+  it; check the resource) or `rejected` (refused before sending, e.g. not in `NCP_WRITE_ALLOWLIST`).
+  Rejected calls are logged so the log shows everything the agent tried to change.
+- If the line cannot be written, the write's result is unchanged and carries `audit_warning`.
+- Reads (`ncp_read`) are not logged. Credential reads allowed through `ncp_write` are.
 
 ## Service endpoints
 
@@ -173,7 +259,8 @@ an unknown host. `src/ncp_mcp/endpoints.py` is the source of the tables above.
 `NCP_MCP_EXTRA_SERVICES="zone:service,..."` (for example `"gov:cdn"`) adds a service **on the shared gateway only**:
 it is called at `https://<zone gateway>/<service>/v2/<action>` with the same signing. It cannot add a service with its own
 host, path or signing. Object Storage, for example, has an S3-compatible API on its own host and cannot be reached this way.
-The read-only and write rules apply to extra services too.
+The read-only and write rules apply to extra services too. Wildcards (`gov:*`) are not supported, and entries
+that cannot be read are listed under `config_warnings` in `ncp_profiles`.
 
 ## API guide spec
 

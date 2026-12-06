@@ -26,6 +26,8 @@ through actions that are **proven** read-only. Read its module docstring first; 
   starting with a read verb (`getServerInstanceList`). The gateway takes GET and POST alike.
 - REST-style services: a write if any path segment starts with a non-read verb.
   Some of these change state over GET (e.g. `vcdss /cluster/restartKafkaService/{id}`).
+  A segment is also compared lowercase without `-`, `_` and `.` against `WRITE_VERBS`, the verbs
+  NCP's state-changing actions start with, so `restartkafkaservice` is blocked too.
 - Reads that return credentials (`getRootPassword`, NKS `kubeconfig`) are blocked too.
 
 These rules are checked against **every known NCP API**, the API guides first:
@@ -56,7 +58,8 @@ If tests fail, decide for each API named in the failure:
 
 | The API... | Then |
 |---|---|
-| is a read the guard blocks | fix `guard.py` (e.g. add the noun to `NOUN_SEGMENTS`), or add it to `BLOCKED_READS` if blocking it is intended |
+| is a read the guard blocks | fix `guard.py` (e.g. add the noun to `NOUN_SEGMENTS`, lowercase without `-`, `_` and `.`), or add it to `BLOCKED_READS` if blocking it is intended |
+| starts with a verb `WRITE_VERBS` lacks (`test_write_verbs_cover_every_verb_in_the_data` fails) | add the verb to `guard.WRITE_VERBS`, or to the test's noun exceptions if the word is a noun |
 | changes state over GET | add it to `STATE_CHANGING_GETS` (the guard should already block it) |
 | returns secrets | add its segment to `guard.SENSITIVE` and the pair to `SENSITIVE` in the test |
 | belongs to a new service | add the service to `src/ncp_mcp/endpoints.py` with its documented endpoint, and its guide node to `docmap.NODES` |
