@@ -84,6 +84,7 @@ NODES: dict[str, dict[tuple[str, ...], tuple[str, ...]]] = {
         ("Database", "Cloud DB for MySQL"): ("vmysql",),
         ("Database", "Cloud DB for PostgreSQL"): ("vpostgresql",),
         ("Platform", "Cost And Usage"): ("billing",),
+        ("Management & Governance", "Secure Token Service"): ("sts",),
         ("Platform", "Discount"): ("billing",),
         ("Platform", "List Price"): ("billing",),
         ("Platform", "Region"): ("billing",),

@@ -242,7 +242,7 @@ async def _write(profile: str | None, service: Any, action: Any, method: Any, pa
 async def ncp_profiles(verify: bool = False) -> dict[str, Any]:
     """List usable credential profiles, disabled profiles with the reason, and whether writes are enabled.
 
-    Secrets are never returned. With verify=true (pub and gov profiles: NCP STS), each usable
+    Secrets are never returned. With verify=true (NCP STS, all zones), each usable
     profile is checked against NCP STS (GET /api/v1/caller-identity) and the key owner's
     account id, login alias and user type (Customer = main account, Sub = sub account, Role)
     are shown.

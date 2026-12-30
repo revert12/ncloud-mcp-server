@@ -74,6 +74,11 @@ _SPECIAL: dict[str, dict[str, tuple[str, str]]] = {
     },
     "fin": {
         "billing": ("billingapi.apigw-pub.fin-ntruss.com", "/billing/v1"),
+        # The financial guide's STS overview names subaccount.apigw.fin-ntruss.com, but all four
+        # STS operation pages use sts.apigw.fin-ntruss.com, as the public and government
+        # overviews do (sts.apigw.<zone>); the overview is taken as a typo. Not checked by a
+        # live call.
+        "sts": ("sts.apigw.fin-ntruss.com", "/api/v1"),
     },
 }
 

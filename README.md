@@ -94,7 +94,7 @@ Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/).
 **Claude Code**: register it with one command.
 
 ```sh
-claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.2
+claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.3
 ```
 
 `--scope` picks where it is registered.
@@ -112,13 +112,13 @@ Check with `claude mcp list`; remove with `claude mcp remove ncloud`.
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.9.2"]
+      "args": ["ncloud-mcp-server@0.9.3"]
     }
   }
 }
 ```
 
-Pinning a version (`@0.9.2`) is recommended. The package is published on [PyPI](https://pypi.org/project/ncloud-mcp-server/).
+Pinning a version (`@0.9.3`) is recommended. The package is published on [PyPI](https://pypi.org/project/ncloud-mcp-server/).
 
 ## Credentials
 
@@ -143,8 +143,7 @@ ncloud_zone = gov
 - With two or more profiles, every call must name its `profile`. There is no default profile.
 - Usable profile names are written into the tool definitions as choices when the server starts.
   Restart the MCP server after changing profiles.
-- `ncp_profiles(verify=true)` asks STS (`caller-identity`) which NCP account and user each key really belongs to. It works for `pub` and `gov` profiles; STS is not on the
-  financial zone's service list, so `fin` profiles answer `verify not available in this zone`.
+- `ncp_profiles(verify=true)` asks STS (`caller-identity`) which NCP account and user each key really belongs to, in every zone.
 
 The Ncloud CLI can use the same profiles with `--profile <name>`.
 
@@ -183,7 +182,7 @@ claude mcp add ncloud --scope user \
   -e NCP_ALLOW_WRITE=true \
   -e NCP_WRITE_ALLOWLIST="vserver:stopServerInstances,vserver:startServerInstances" \
   -e NCP_MCP_AUDIT_LOG="$HOME/ncloud-mcp-audit.jsonl" \
-  -- uvx ncloud-mcp-server@0.9.2
+  -- uvx ncloud-mcp-server@0.9.3
 ```
 
 Other clients: add an `"env"` object to the server entry.
@@ -194,7 +193,7 @@ Other clients: add an `"env"` object to the server entry.
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.9.2"],
+      "args": ["ncloud-mcp-server@0.9.3"],
       "env": {
         "NCP_ALLOW_WRITE": "true",
         "NCP_WRITE_ALLOWLIST": "vserver:stopServerInstances,POST subaccount:/sub-accounts",
@@ -236,7 +235,7 @@ The host and path differ by zone. A service that is not listed for a zone is rej
 | Shared gateway (`/<service>/v2/<action>`) | `ncloud.apigw.ntruss.com` | `ncloud.apigw.gov-ntruss.com` | `fin-ncloud.apigw.fin-ntruss.com` |
 | `billing` | `billingapi.apigw.ntruss.com/billing/v1` | `billingapi.apigw.gov-ntruss.com/billing/v1` | `billingapi.apigw-pub.fin-ntruss.com/billing/v1` |
 | `subaccount` | `subaccount.apigw.ntruss.com/api/v1` | `subaccount.apigw.gov-ntruss.com/api/v2` (Sub Account API v2) | - |
-| `sts` | `sts.apigw.ntruss.com/api/v1` | `sts.apigw.gov-ntruss.com/api/v1` | - |
+| `sts` | `sts.apigw.ntruss.com/api/v1` | `sts.apigw.gov-ntruss.com/api/v1` | `sts.apigw.fin-ntruss.com/api/v1` |
 | `vnks` | `nks.apigw.ntruss.com/vnks/v2` | - | - |
 | `vses` / `vses2` | `vpcsearchengine.apigw.ntruss.com/api/v1`, `/api/v2` | - | - |
 | `vcdss` | `clouddatastreamingservice.apigw.ntruss.com/api/v1` | - | - |
