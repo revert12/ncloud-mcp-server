@@ -1,6 +1,6 @@
 # APIs in the official NCP Go SDK (github.com/NaverCloudPlatform/ncloud-sdk-go-v2)
 # that the public-zone API guides do not document. SDK commit f463efb (2026-11-03): 676 APIs,
-# 83 kept. Columns: service, HTTP method used by the SDK, path.
+# 82 kept. Columns: service, HTTP method used by the SDK, path.
 # Refresh: uv run python scripts/refresh_sdk_apis.py (see CONTRIBUTING.md).
 cdn Post /getCdnPlusInstanceList
 cdn Post /getCdnPlusPurgeHistoryList
@@ -46,7 +46,6 @@ vmssql Post /setDmsObjectStorageInfo
 vmssql Post /uploadDmsFile
 vnks Get /
 vnks Get /option/version
-vnks Post /clusters/{uuid}/addons/{addonRef}/canary
 vredis Post /addCloudRedisUserList
 vredis Post /deleteCloudRedisUserList
 vredis Post /getCloudRedisUserList

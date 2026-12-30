@@ -68,6 +68,7 @@ NODES: dict[str, dict[tuple[str, ...], tuple[str, ...]]] = {
         ("Platform", "Discount"): ("billing",),
         ("Platform", "List Price"): ("billing",),
         ("Platform", "Region"): ("billing",),
+        ("Management & Governance", "Secure Token Service"): ("sts",),
         # Sub Account v2 (/api/v2) is the "Standardized API" node; the Legacy node is v1.
         ("Standardized API", "Management & Governance", "Sub Account"): ("subaccount",),
     },

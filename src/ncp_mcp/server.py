@@ -242,7 +242,7 @@ async def _write(profile: str | None, service: Any, action: Any, method: Any, pa
 async def ncp_profiles(verify: bool = False) -> dict[str, Any]:
     """List usable credential profiles, disabled profiles with the reason, and whether writes are enabled.
 
-    Secrets are never returned. With verify=true (pub profiles only: NCP STS), each usable
+    Secrets are never returned. With verify=true (pub and gov profiles: NCP STS), each usable
     profile is checked against NCP STS (GET /api/v1/caller-identity) and the key owner's
     account id, login alias and user type (Customer = main account, Sub = sub account, Role)
     are shown.
@@ -269,7 +269,7 @@ async def ncp_profiles(verify: bool = False) -> dict[str, Any]:
         async def who(http: httpx.AsyncClient, p: Profile) -> dict[str, Any]:
             if "sts" not in endpoints.allowed_services(p.zone):
                 return {"error": f"verify not available in this zone ({p.zone}): NCP STS "
-                                 "caller-identity is documented for pub only"}
+                                 "is not on this zone's service list"}
             try:
                 r = await call(http, p, "sts", "/caller-identity", paginate=False)
             except CallError as exc:
