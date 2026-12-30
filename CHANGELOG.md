@@ -21,6 +21,11 @@ your configuration. Those entries are marked **Breaking**.
     resolution (`_target`), the read/write guard (`_guard`, moved unchanged, same order) and
     result building (`_result_head`, `_error_result`, `_data_result`).
 
+### Documentation
+- The READMEs are a quick start (install, credentials, register, ask) with a short tool table
+  and safety summary. The full text moved, unchanged, to `docs/`: tools, safety, credentials,
+  configuration (all settings, write audit log) and services, each in English and Korean.
+
 ## [0.9.4] - 2026-12-30
 
 No tool argument changes. `ncp_write` results can carry a new `warning` field, and some write
