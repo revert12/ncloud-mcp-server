@@ -5,37 +5,20 @@ Every request goes to a fake gateway (httpx.MockTransport); conftest.py refuses 
 
 import asyncio
 import json
+from functools import partial
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from helpers import mock_client, profile_ini, qs, run_call, server_with, write_config
 
 from ncp_mcp import client, config, endpoints, guard
-from ncp_mcp.client import CallError, call
+from ncp_mcp.client import CallError
 from ncp_mcp.config import Profile, load_profiles
 
 PUB = Profile("test-pub", "pub", "AKAKAKAK", "SK")
-ENV = ("NCLOUD_ACCESS_KEY", "NCLOUD_SECRET_KEY", "NCLOUD_ZONE", "NCP_ALLOW_WRITE",
-       "NCP_WRITE_ALLOWLIST", "NCP_MCP_EXTRA_SERVICES", "NCP_MCP_AUDIT_LOG", "NCP_MCP_CONFIG")
 
-
-@pytest.fixture(autouse=True)
-def clean_env(monkeypatch):
-    async def _nosleep(_):
-        return None
-
-    monkeypatch.setattr(client, "_sleep", _nosleep)
-    for v in ENV:
-        monkeypatch.delenv(v, raising=False)
-
-
-def run(handler, profile=PUB, **kw):
-    async def go():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-            return await call(http, profile, **kw)
-
-    return asyncio.run(go())
+run = partial(run_call, profile=PUB)
 
 
 def never(req):
@@ -46,21 +29,7 @@ def ok(req):
     return httpx.Response(200, json={})
 
 
-def write_config(monkeypatch, tmp_path, text):
-    cfg = tmp_path / "configure"
-    cfg.write_text(text, encoding="utf-8")
-    monkeypatch.setenv("NCP_MCP_CONFIG", str(cfg))
-    return cfg
-
-
-PROFILE = "[test-pub]\nncloud_access_key_id = AKAKAKAK\nncloud_secret_access_key = SK\nncloud_zone = pub\n"
-
-
-def server_with(monkeypatch, handler):
-    from ncp_mcp import server
-
-    monkeypatch.setattr(server, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-    return server
+PROFILE = profile_ini("test-pub", access_key="AKAKAKAK")
 
 
 # ---- A1/A5: REST segments in another case, block message ------------------------------------
@@ -392,7 +361,7 @@ def paged(page_fn, total=10, first=3):
     """First call (no pageNo): `first` items and totalRows=total. Pages come from page_fn."""
 
     def handler(req):
-        q = {k: v[0] for k, v in parse_qs(urlsplit(str(req.url)).query).items()}
+        q = qs(req)
         if "pageNo" not in q:
             body = {"totalRows": total, "serverInstanceList": ITEMS[:first]}
         else:
@@ -488,7 +457,7 @@ def test_pages_run_concurrently_within_the_limit(monkeypatch):
     many = [{"serverInstanceNo": str(i)} for i in range(100)]
 
     async def handler(req):
-        q = {k: v[0] for k, v in parse_qs(urlsplit(str(req.url)).query).items()}
+        q = qs(req)
         state["now"] += 1
         state["peak"] = max(state["peak"], state["now"])
         await asyncio.sleep(0.01)
@@ -516,7 +485,7 @@ def test_page_limit_still_applies(monkeypatch):
 
 def test_rest_paging_network_error_and_shape():
     def handler(req):
-        q = {k: v[0] for k, v in parse_qs(urlsplit(str(req.url)).query).items()}
+        q = qs(req)
         page = int(q.get("page", 0))
         if page == 1:
             return httpx.Response(200, json={"unexpected": True})
@@ -734,7 +703,7 @@ def test_ncp_write_empty_profile_is_refused(monkeypatch, tmp_path):
 
 def counting_factory(handler, made):
     def factory():
-        c = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        c = mock_client(handler)
         made.append(c)
         return c
 

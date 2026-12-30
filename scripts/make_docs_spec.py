@@ -77,7 +77,7 @@ def connected(zone: str, docs: list[dict], keep_suspect: bool = False) -> tuple[
         if doc.get("kind") != "operation" or not docmap.node_services(zone, doc["path"]):
             continue
         hits = []
-        eps = [{**ep, "uri": docmap.URI_FIXES.get((zone, ep["uri"]), ep["uri"])} for ep in doc.get("endpoints", [])]
+        eps = [{**ep, "uri": docmap.fix_uri(zone, ep["uri"])} for ep in doc.get("endpoints", [])]
         fixed = [ep["uri"] for ep, old in zip(eps, doc.get("endpoints", [])) if ep["uri"] != old["uri"]]
         if fixed:
             print(f"  {zone} typo corrected on {doc['slug']}: {fixed}", file=sys.stderr)
@@ -104,8 +104,7 @@ def connected(zone: str, docs: list[dict], keep_suspect: bool = False) -> tuple[
             if ps is None:
                 print(f"  {zone} WARNING params not attributable, written as null: "
                       f"{svc} {doc['slug']}", file=sys.stderr)
-        used.add(next(k for n in range(len(docmap.node_key(doc["path"])), 0, -1)
-                      if (k := docmap.node_key(doc["path"])[:n]) in docmap.NODES[zone]))
+        used.add(docmap.node_for(zone, doc["path"]))
         names = {action.rsplit("/", 1)[-1] for _, action, _ in hits}
         for svc, action, methods in dict.fromkeys(hits):
             own = action.rsplit("/", 1)[-1]

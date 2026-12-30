@@ -7,6 +7,17 @@ your configuration. Those entries are marked **Breaking**.
 
 ## [Unreleased]
 
+### Changed
+- Internal cleanup, no change in behaviour, results or messages:
+  - `client._paginate` is split into one function per list shape (shared-gateway `totalRows`,
+    REST `items`/`hasNext`, other lists) with one helper for the paging info.
+  - `NCP_MCP_EXTRA_SERVICES` and `NCP_WRITE_ALLOWLIST` share their entry splitting, shape
+    checks, problem list and service-key pattern (`guard.py`).
+  - `scripts/make_docs_spec.py` uses `docmap.node_for` and `docmap.fix_uri` instead of its own
+    copies (the generated spec is byte-for-byte the same).
+  - Tests share their config, fake-gateway and query-string helpers (`tests/helpers.py`) and
+    one autouse fixture in `tests/conftest.py`.
+
 ## [0.9.4] - 2026-12-30
 
 No tool argument changes. `ncp_write` results can carry a new `warning` field, and some write

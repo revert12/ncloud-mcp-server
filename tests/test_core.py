@@ -1,4 +1,5 @@
 import pytest
+from helpers import point_config, profile_ini, write_config
 
 from ncp_mcp import endpoints, guard
 from ncp_mcp.client import CallError, _build_path, flatten_params
@@ -136,29 +137,21 @@ def test_profile_validation_requires_keys():
 def test_load_profiles_reports_problems(tmp_path, monkeypatch):
     from ncp_mcp.config import load_profiles
 
-    cfg = tmp_path / "configure"
-    cfg.write_text(
-        "[DEFAULT]\nncloud_access_key_id = AK\nncloud_secret_access_key = SK\n"
-        "[good-gov]\nncloud_access_key_id = AK\nncloud_secret_access_key = SK\nncloud_zone = gov\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("NCP_MCP_CONFIG", str(cfg))
-    for v in ("NCLOUD_ACCESS_KEY", "NCLOUD_SECRET_KEY", "NCLOUD_ZONE"):
-        monkeypatch.delenv(v, raising=False)
+    write_config(monkeypatch, tmp_path,
+                 "[DEFAULT]\nncloud_access_key_id = AK\nncloud_secret_access_key = SK\n"
+                 + profile_ini("good-gov"))
     res = load_profiles()
     assert list(res.profiles) == ["good-gov"]
     assert [p["name"] for p in res.problems] == ["DEFAULT"]
 
 
-_PROFILE = "[a-pub]\nncloud_access_key_id = AK\nncloud_secret_access_key = SK\nncloud_zone = pub\n"
+_PROFILE = profile_ini("a-pub")
 
 
 def _load(monkeypatch, cfg):
     from ncp_mcp.config import load_profiles
 
-    monkeypatch.setenv("NCP_MCP_CONFIG", str(cfg))
-    for v in ("NCLOUD_ACCESS_KEY", "NCLOUD_SECRET_KEY", "NCLOUD_ZONE"):
-        monkeypatch.delenv(v, raising=False)
+    point_config(monkeypatch, cfg)
     return load_profiles()
 
 

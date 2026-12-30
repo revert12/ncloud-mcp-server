@@ -94,12 +94,16 @@ async def _reads() -> AsyncIterator[httpx.AsyncClient]:
     if _shared is not None:
         yield _shared
         return
+    async with _new_client() as http:
+        yield http
+
+
+def _new_client() -> httpx.AsyncClient:
+    """A new HTTP client; a failure to create it becomes a CallError (see _client_error)."""
     try:
-        fresh = _http()
+        return _http()
     except Exception as exc:  # noqa: BLE001
         raise CallError(_client_error(exc)) from None
-    async with fresh as http:
-        yield http
 
 
 def _client_error(exc: Exception) -> str:
@@ -226,11 +230,7 @@ async def _write(profile: str | None, service: Any, action: Any, method: Any, pa
 
     try:
         picked = _pick(profile)
-        try:
-            fresh = _http()
-        except Exception as exc:  # noqa: BLE001
-            raise CallError(_client_error(exc)) from None
-        async with fresh as http:
+        async with _new_client() as http:
             out = await call(http, picked, service, action, method, params, body,
                              paginate=False, mode="write")
         status = out["status"]
@@ -433,8 +433,9 @@ async def ncp_read(
             p = _pick(item_profile, res)
             # In-flight requests are limited in client._send (NCP_MCP_CONCURRENCY).
             r = await call(
-                http, p, item["service"], item["action"], "GET",
-                item.get("params"), None, paginate, item.get("fields"), "read",
+                http, p, item["service"], item["action"], method="GET",
+                params=item.get("params"), body=None, paginate=paginate,
+                fields=item.get("fields"), mode="read",
                 max_chars=item_chars, table=item.get("table", False),
             )
         except CallError as exc:

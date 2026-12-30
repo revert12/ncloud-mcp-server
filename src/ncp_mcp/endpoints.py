@@ -2,8 +2,8 @@
 
 Only services whose API URL is documented are listed. Sources:
   * the NCP API guides (api.ncloud-docs.com, api-gov..., api-fin...): host from each
-    service's overview page, base path from its operation pages (docmap.py ties the pages
-    to these keys)
+    service's overview page (financial sts: from its operation pages, as its overview is a
+    typo), base path from its operation pages (docmap.py ties the pages to these keys)
   * clouddb (Classic) and vses (/api/v1): no guide pages; official ncloud-sdk-go-v2
     READMEs only. The guide documents Search Engine Service under /api/v2 (vses2).
   * gov server (Classic): no guide pages; a live call on the gov gateway (issue #12).
@@ -14,10 +14,7 @@ https://<zone gateway>/<service>/v2).
 
 from __future__ import annotations
 
-import os
-import re
-
-from .guard import shown
+from .guard import SERVICE_RE, entry_problems, entry_shape_problem, split_entries
 
 ZONE_ROOT = {
     "pub": "ntruss.com",
@@ -85,9 +82,6 @@ _SPECIAL: dict[str, dict[str, tuple[str, str]]] = {
 # Services whose responses default to XML unless responseFormatType=json is sent.
 JSON_PARAM_SERVICES = frozenset({"billing"})
 
-_SERVICE_RE = re.compile(r"^[a-z][a-z0-9]{1,40}\Z")
-
-
 class NotAllowed(ValueError):
     pass
 
@@ -100,44 +94,29 @@ def _parse_extra(item: str) -> tuple[tuple[str, str] | None, str | None]:
     lowercased before it is resolved. The shape itself is not guessed at: another separator
     (';'), quotes or '*' are reported instead of being read some other way.
     """
-    if "*" in item:
-        return None, "wildcards are not supported; list each zone:service"
-    if any(q in item for q in "\"'"):
-        return None, "remove the quotes around the entry"
-    if ";" in item:
-        return None, "separate entries with ',' (not ';')"
+    why = entry_shape_problem(item, "zone:service")
+    if why:
+        return None, why
     z, sep, svc = item.partition(":")
     if not sep:
         return None, "no ':' between zone and service (e.g. 'gov:cdn')"
     z, svc = z.strip().lower(), svc.strip().lower()
     if z not in ZONE_ROOT:
         return None, f"unknown zone (expected one of {', '.join(ZONE_ROOT)})"
-    if not _SERVICE_RE.match(svc):
+    if not SERVICE_RE.fullmatch(svc):
         return None, ("the service is not a service key (lowercase letters and digits); "
                       "separate entries with ',' and do not quote them")
     return (z, svc), None
 
 
 def _extra(zone: str) -> set[str]:
-    out = set()
-    for item in os.environ.get("NCP_MCP_EXTRA_SERVICES", "").split(","):
-        if item.strip():
-            parsed, _ = _parse_extra(item.strip())
-            if parsed and parsed[0] == zone:
-                out.add(parsed[1])
-    return out
+    parsed = (_parse_extra(item)[0] for item in split_entries("NCP_MCP_EXTRA_SERVICES"))
+    return {p[1] for p in parsed if p and p[0] == zone}
 
 
 def extra_services_problems() -> list[dict[str, str]]:
     """NCP_MCP_EXTRA_SERVICES entries that were not recognized, verbatim, with the reason."""
-    out = []
-    for item in os.environ.get("NCP_MCP_EXTRA_SERVICES", "").split(","):
-        entry = item.strip()
-        if entry:
-            parsed, why = _parse_extra(entry)
-            if parsed is None:
-                out.append({"setting": "NCP_MCP_EXTRA_SERVICES", "entry": shown(entry), "problem": why})
-    return out
+    return entry_problems("NCP_MCP_EXTRA_SERVICES", _parse_extra)
 
 
 def allowed_services(zone: str) -> list[str]:
@@ -153,7 +132,7 @@ def resolve(zone: str, service: str) -> tuple[str, str]:
     if zone not in ZONE_ROOT:
         raise NotAllowed(f"unknown zone '{zone}'")
     service = (service or "").strip().lower()
-    if not _SERVICE_RE.match(service):
+    if not SERVICE_RE.fullmatch(service):
         raise NotAllowed(f"invalid service name '{service}'")
     if service in _SPECIAL[zone]:
         return _SPECIAL[zone][service]

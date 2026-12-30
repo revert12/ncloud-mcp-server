@@ -123,13 +123,27 @@ def node_key(path: list[str]) -> tuple[str, ...]:
     return parts[1:] if parts[:1] == ("Legacy API",) else parts
 
 
-def node_services(zone: str, path: list[str]) -> tuple[str, ...]:
-    """Service keys of the deepest NODES entry that is a prefix of a page's tree path."""
+def node_for(zone: str, path: list[str]) -> tuple[str, ...] | None:
+    """The deepest NODES key of the zone that is a prefix of a page's tree path, or None."""
     parts = node_key(path)
     for n in range(len(parts), 0, -1):
         if parts[:n] in NODES[zone]:
-            return NODES[zone][parts[:n]]
-    return ()
+            return parts[:n]
+    return None
+
+
+def node_services(zone: str, path: list[str]) -> tuple[str, ...]:
+    """Service keys of the deepest NODES entry that is a prefix of a page's tree path."""
+    node = node_for(zone, path)
+    return NODES[zone][node] if node is not None else ()
+
+
+def fix_uri(zone: str, uri: str) -> str:
+    """The guide URI with a known typo (URI_FIXES) corrected; otherwise unchanged.
+
+    The URI is looked up without its query and surrounding whitespace.
+    """
+    return URI_FIXES.get((zone, uri.split("?", 1)[0].strip()), uri)
 
 
 def action_for(zone: str, service: str, uri: str) -> str | None:
@@ -174,7 +188,7 @@ def assign(zone: str, path: list[str], uris: list[str] | str) -> list[tuple[str,
     bare actions for several services (SourcePipeline Classic and VPC) go to each of them.
     """
     uris = [uris] if isinstance(uris, str) else uris
-    uris = [URI_FIXES.get((zone, u.split("?", 1)[0].strip()), u) for u in uris]
+    uris = [fix_uri(zone, u) for u in uris]
     services = node_services(zone, path)
     named = {s for s in services if any(_explicit(zone, s, u) for u in uris)}
     out = []

@@ -2,35 +2,20 @@
 
 import asyncio
 import json
-from urllib.parse import parse_qs, urlsplit
+from functools import partial
 
 import httpx
 import pytest
+from helpers import profile_ini, qs, run_call, server_with, write_profiles
 
 from ncp_mcp import client
-from ncp_mcp.client import CallError, call
+from ncp_mcp.client import CallError
 from ncp_mcp.config import Profile
 
 PUB = Profile("test-pub", "pub", "AK", "SK")
 SERVERS = [{"serverInstanceNo": str(i), "serverName": f"s{i}"} for i in range(1, 6)]
 
-
-@pytest.fixture(autouse=True)
-def no_sleep(monkeypatch):
-    async def _nosleep(_):
-        return None
-
-    monkeypatch.setattr(client, "_sleep", _nosleep)
-    for v in ("NCP_ALLOW_WRITE", "NCP_WRITE_ALLOWLIST", "NCP_MCP_EXTRA_SERVICES"):
-        monkeypatch.delenv(v, raising=False)
-
-
-def run(handler, **kw):
-    async def go():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-            return await call(http, PUB, **kw)
-
-    return asyncio.run(go())
+run = partial(run_call, profile=PUB)
 
 
 def server_list_handler(cap=None, log=None):
@@ -38,7 +23,7 @@ def server_list_handler(cap=None, log=None):
     pageNo -> that page, totalRows = items on the page; pageNo 0 and 1 = first page."""
 
     def handler(req: httpx.Request):
-        q = {k: v[0] for k, v in parse_qs(urlsplit(str(req.url)).query).items()}
+        q = qs(req)
         if log is not None:
             log.append(q)
         if "pageNo" in q:
@@ -98,7 +83,7 @@ def test_paging_disabled():
 
 def test_rest_paging_follows_has_next():
     def handler(req):
-        q = {k: v[0] for k, v in parse_qs(urlsplit(str(req.url)).query).items()}
+        q = qs(req)
         page = int(q.get("page", 0))
         size = int(q.get("size", 2))
         chunk = SERVERS[page * size:(page + 1) * size]
@@ -370,20 +355,14 @@ def test_shared_block_message_suggests_entry_without_method(monkeypatch):
 # ---- ncp_read (server layer) -------------------------------------------------
 
 def test_read_isolates_failures(monkeypatch, tmp_path):
-    cfg = tmp_path / "configure"
-    cfg.write_text("[test-pub]\nncloud_access_key_id = AK\nncloud_secret_access_key = SK\n"
-                   "ncloud_zone = pub\n", encoding="utf-8")
-    monkeypatch.setenv("NCP_MCP_CONFIG", str(cfg))
-    for v in ("NCLOUD_ACCESS_KEY", "NCLOUD_SECRET_KEY", "NCLOUD_ZONE"):
-        monkeypatch.delenv(v, raising=False)
-    from ncp_mcp import server
+    write_profiles(monkeypatch, tmp_path, "test-pub")
 
     def handler(req):
         if "boom" in str(req.url):
             raise RuntimeError("unexpected")
         return httpx.Response(200, json={"getRegionListResponse": {"totalRows": 0, "regionList": []}})
 
-    monkeypatch.setattr(server, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    server = server_with(monkeypatch, handler)
     out = asyncio.run(server.ncp_read([
         {"service": "vserver", "action": "getRegionList"},
         "not-a-dict",
@@ -403,13 +382,9 @@ def test_read_isolates_failures(monkeypatch, tmp_path):
 
 
 def test_read_reads_config_once(monkeypatch, tmp_path):
-    cfg = tmp_path / "configure"
-    cfg.write_text("[test-pub]\nncloud_access_key_id = AK\nncloud_secret_access_key = SK\n"
-                   "ncloud_zone = pub\n", encoding="utf-8")
-    monkeypatch.setenv("NCP_MCP_CONFIG", str(cfg))
-    for v in ("NCLOUD_ACCESS_KEY", "NCLOUD_SECRET_KEY", "NCLOUD_ZONE"):
-        monkeypatch.delenv(v, raising=False)
-    from ncp_mcp import server
+    write_profiles(monkeypatch, tmp_path, "test-pub")
+    server = server_with(monkeypatch, lambda req: httpx.Response(
+        200, json={"getRegionListResponse": {"totalRows": 0, "regionList": []}}))
 
     reads = []
     real = server.load_profiles
@@ -419,9 +394,6 @@ def test_read_reads_config_once(monkeypatch, tmp_path):
         return real()
 
     monkeypatch.setattr(server, "load_profiles", counting)
-    monkeypatch.setattr(server, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda req: httpx.Response(200, json={"getRegionListResponse": {"totalRows": 0, "regionList": []}})
-    )))
     out = asyncio.run(server.ncp_read(
         [{"service": "vserver", "action": "getRegionList"}] * 10
         + [{"service": "vserver", "action": "getRegionList", "profile": "nope-pub"}]
@@ -429,15 +401,6 @@ def test_read_reads_config_once(monkeypatch, tmp_path):
     assert len(reads) == 1
     assert out["count"] == 11 and out["failed"] == 1
     assert "unknown profile 'nope-pub'" in out["results"][10]["error"]
-
-
-def _one_profile(monkeypatch, tmp_path):
-    cfg = tmp_path / "configure"
-    cfg.write_text("[test-pub]\nncloud_access_key_id = AK\nncloud_secret_access_key = SK\n"
-                   "ncloud_zone = pub\n", encoding="utf-8")
-    monkeypatch.setenv("NCP_MCP_CONFIG", str(cfg))
-    for v in ("NCLOUD_ACCESS_KEY", "NCLOUD_SECRET_KEY", "NCLOUD_ZONE"):
-        monkeypatch.delenv(v, raising=False)
 
 
 def test_read_tools_are_merged():
@@ -449,8 +412,9 @@ def test_read_tools_are_merged():
 
 
 def test_read_single_call_gets_whole_budget(monkeypatch, tmp_path):
-    _one_profile(monkeypatch, tmp_path)
-    from ncp_mcp import server
+    write_profiles(monkeypatch, tmp_path, "test-pub")
+    server = server_with(monkeypatch, lambda req: httpx.Response(
+        200, json={"getRegionListResponse": {"totalRows": 0, "regionList": []}}))
 
     seen = []
     real = server.call
@@ -460,9 +424,6 @@ def test_read_single_call_gets_whole_budget(monkeypatch, tmp_path):
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(server, "call", spy)
-    monkeypatch.setattr(server, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda req: httpx.Response(200, json={"getRegionListResponse": {"totalRows": 0, "regionList": []}})
-    )))
     one = asyncio.run(server.ncp_read([{"service": "vserver", "action": "getRegionList"}]))
     assert one["count"] == 1 and one["failed"] == 0 and one["results"][0]["status"] == 200
     assert seen == [server.MAX_RESULT_CHARS]
@@ -533,12 +494,7 @@ def test_400_on_a_documented_action_points_to_ncp_get_doc():
 
 def test_gov_classic_server_is_allowed():
     gov = Profile("test-gov", "gov", "AK", "SK")
-
-    async def go():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(ok_handler)) as http:
-            return await call(http, gov, service="server", action="getAccessControlGroupList")
-
-    r = asyncio.run(go())
+    r = run(ok_handler, profile=gov, service="server", action="getAccessControlGroupList")
     assert r["host"] == "ncloud.apigw.gov-ntruss.com"
     assert r["request"].startswith("GET /server/v2/")
 
@@ -578,7 +534,7 @@ def test_trim_after_auto_paging_and_with_fields():
     many = [{"serverInstanceNo": str(i), "serverName": f"s{i}", "memo": "m" * 40} for i in range(3000)]
 
     def handler(req):
-        q = {k: v[0] for k, v in parse_qs(urlsplit(str(req.url)).query).items()}
+        q = qs(req)
         if "pageNo" in q:
             size, start = int(q["pageSize"]), (int(q["pageNo"]) - 1) * int(q["pageSize"])
             items = many[start:start + size]
@@ -598,9 +554,7 @@ def test_trim_after_auto_paging_and_with_fields():
 
 
 def _concurrency_peak(monkeypatch, tmp_path, limit, calls=20):
-    _one_profile(monkeypatch, tmp_path)
-    from ncp_mcp import server
-
+    write_profiles(monkeypatch, tmp_path, "test-pub")
     monkeypatch.setattr(client, "MAX_CONCURRENCY", limit)
     monkeypatch.setattr(client, "_sem", None)
     state = {"now": 0, "peak": 0}
@@ -612,7 +566,7 @@ def _concurrency_peak(monkeypatch, tmp_path, limit, calls=20):
         state["now"] -= 1
         return httpx.Response(200, json={"getRegionListResponse": {"totalRows": 0, "regionList": []}})
 
-    monkeypatch.setattr(server, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    server = server_with(monkeypatch, handler)
     out = asyncio.run(server.ncp_read([{"service": "vserver", "action": "getRegionList"}] * calls))
     assert out["failed"] == 0
     return state["peak"]
@@ -630,8 +584,7 @@ def test_concurrency_environment_variable_is_applied(tmp_path):
     import sys
 
     cfg = tmp_path / "configure"
-    cfg.write_text("[test-pub]\nncloud_access_key_id = AK\nncloud_secret_access_key = SK\n"
-                   "ncloud_zone = pub\n", encoding="utf-8")
+    cfg.write_text(profile_ini(), encoding="utf-8")
     script = """
 import asyncio, httpx
 from ncp_mcp import server
@@ -656,11 +609,8 @@ print(state["peak"])
 
 
 def test_tool_text_is_compact_json_and_schema_is_unchanged(monkeypatch, tmp_path):
-    _one_profile(monkeypatch, tmp_path)
-    from ncp_mcp import server
-
-    monkeypatch.setattr(server, "_http", lambda: httpx.AsyncClient(
-        transport=httpx.MockTransport(server_list_handler())))
+    write_profiles(monkeypatch, tmp_path, "test-pub")
+    server = server_with(monkeypatch, server_list_handler())
     r = asyncio.run(server.mcp.call_tool("ncp_read", {"calls": [
         {"service": "vserver", "action": "getServerInstanceList"}]}))
     text = r.content[0].text
@@ -706,20 +656,8 @@ def regions_handler(req):
     return httpx.Response(200, json=REGIONS)
 
 
-def _profiles(monkeypatch, tmp_path, *names):
-    cfg = tmp_path / "configure"
-    cfg.write_text("".join(f"[{n}]\nncloud_access_key_id = AK\nncloud_secret_access_key = SK\n"
-                           f"ncloud_zone = {n.rsplit('-', 1)[1]}\n" for n in names), encoding="utf-8")
-    monkeypatch.setenv("NCP_MCP_CONFIG", str(cfg))
-    for v in ("NCLOUD_ACCESS_KEY", "NCLOUD_SECRET_KEY", "NCLOUD_ZONE"):
-        monkeypatch.delenv(v, raising=False)
-
-
 def _read(monkeypatch, handler, calls, **kw):
-    from ncp_mcp import server
-
-    monkeypatch.setattr(server, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-    return asyncio.run(server.ncp_read(calls, **kw))
+    return asyncio.run(server_with(monkeypatch, handler).ncp_read(calls, **kw))
 
 
 def test_read_result_gives_host_and_path_without_read_only():
@@ -739,7 +677,7 @@ def test_write_result_keeps_full_url_and_read_only(monkeypatch):
 
 
 def test_ncp_read_lifts_shared_profile_zone_and_host(monkeypatch, tmp_path):
-    _profiles(monkeypatch, tmp_path, "test-pub")
+    write_profiles(monkeypatch, tmp_path, "test-pub")
     out = _read(monkeypatch, regions_handler,
                 [{"service": "vserver", "action": "getRegionList"}] * 3
                 + [{"service": "vserver", "action": "getRegionList", "profile": "nope-pub"}])
@@ -753,7 +691,7 @@ def test_ncp_read_lifts_shared_profile_zone_and_host(monkeypatch, tmp_path):
 
 
 def test_ncp_read_keeps_differing_values_per_result(monkeypatch, tmp_path):
-    _profiles(monkeypatch, tmp_path, "test-pub", "other-pub", "test-gov")
+    write_profiles(monkeypatch, tmp_path, "test-pub", "other-pub", "test-gov")
     region = {"service": "vserver", "action": "getRegionList"}
     out = _read(monkeypatch, regions_handler, [dict(region, profile="test-pub"),
                                                dict(region, profile="other-pub")])
@@ -770,13 +708,13 @@ def test_ncp_read_keeps_differing_values_per_result(monkeypatch, tmp_path):
 
 
 def test_ncp_read_lifts_nothing_when_every_call_failed(monkeypatch, tmp_path):
-    _profiles(monkeypatch, tmp_path, "test-pub")
+    write_profiles(monkeypatch, tmp_path, "test-pub")
     out = _read(monkeypatch, regions_handler, [{"service": "madeupservice", "action": "getX"}])
     assert set(out) == {"count", "failed", "results"} and out["failed"] == 1
 
 
 def test_ncp_read_hosts_differ_by_service(monkeypatch, tmp_path):
-    _profiles(monkeypatch, tmp_path, "test-pub")
+    write_profiles(monkeypatch, tmp_path, "test-pub")
 
     def handler(req):
         if "sub-accounts" in req.url.path:
@@ -818,7 +756,7 @@ def test_trimmed_complete_list_keeps_paging_complete_false():
 
 
 def test_ncp_read_keeps_incomplete_markers(monkeypatch, tmp_path):
-    _profiles(monkeypatch, tmp_path, "test-pub")
+    write_profiles(monkeypatch, tmp_path, "test-pub")
     out = _read(monkeypatch, server_list_handler(cap=2),
                 [{"service": "vserver", "action": "getServerInstanceList", "paginate": False},
                  {"service": "vserver", "action": "getServerInstanceList"}])
@@ -865,7 +803,7 @@ def test_table_input_errors_before_network(kw, match):
 
 
 def test_ncp_read_table_errors_and_key(monkeypatch, tmp_path):
-    _profiles(monkeypatch, tmp_path, "test-pub")
+    write_profiles(monkeypatch, tmp_path, "test-pub")
     out = _read(monkeypatch, server_list_handler(), [
         {"service": "vserver", "action": "getServerInstanceList", "table": True},
         {"service": "vserver", "action": "getServerInstanceList", "fields": ["serverName"], "table": True}])
@@ -911,7 +849,7 @@ def test_table_after_auto_paging_and_trim():
     many = [{"serverInstanceNo": str(i), "serverName": f"s{i}", "memo": "m" * 40} for i in range(3000)]
 
     def handler(req):
-        q = {k: v[0] for k, v in parse_qs(urlsplit(str(req.url)).query).items()}
+        q = qs(req)
         if "pageNo" in q:
             size, start = int(q["pageSize"]), (int(q["pageNo"]) - 1) * int(q["pageSize"])
             items = many[start:start + size]
@@ -934,11 +872,8 @@ def test_table_after_auto_paging_and_trim():
 
 
 def test_table_through_call_tool(monkeypatch, tmp_path):
-    _profiles(monkeypatch, tmp_path, "test-pub")
-    from ncp_mcp import server
-
-    monkeypatch.setattr(server, "_http", lambda: httpx.AsyncClient(
-        transport=httpx.MockTransport(server_list_handler())))
+    write_profiles(monkeypatch, tmp_path, "test-pub")
+    server = server_with(monkeypatch, server_list_handler())
     r = asyncio.run(server.mcp.call_tool("ncp_read", {"calls": [
         {"service": "vserver", "action": "getServerInstanceList", "fields": ["serverName"], "table": True}]}))
     out = json.loads(r.content[0].text)
