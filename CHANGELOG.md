@@ -7,6 +7,22 @@ your configuration. Those entries are marked **Breaking**.
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-30
+
+### Added
+- `sts` in the government zone: `sts.apigw.gov-ntruss.com/api/v1` (the government API guide
+  documents Secure Token Service there). `ncp_profiles(verify=true)` now confirms the key
+  owner of `gov` profiles, and `ncp_search_docs` / `ncp_get_doc` list the government STS
+  pages (#22). Not checked by a live call. Standardized STS v2 (`/api/v2`) is not connected.
+
+### Changed
+- Docs spec regenerated from the API guides of 2026-12-27 (government guide release-20261217):
+  1,741 operations (was 1,679). Besides government STS, 27 Sub Account and 30 VPC operations
+  are new in the government guide, and `POST /clusters/{uuid}/addons/{addonRef}/canary` (vnks)
+  is now documented, so it left `tests/data/ncp_sdk_apis.txt` (83 → 82 rows).
+- `ncp_profiles(verify=true)` on a zone without `sts` (now only `fin`) says
+  `NCP STS is not on this zone's service list` instead of `documented for pub only`.
+
 ## [0.9.1] - 2026-12-06
 
 No tool argument or default changes, and no result field is renamed or removed (new fields
@@ -416,7 +432,8 @@ No git tag exists for this version.
 - Automatic paging and a gateway host allowlist.
 - gitleaks pre-commit hook and GitHub Actions (gitleaks, pytest).
 
-[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.2...v0.8.3

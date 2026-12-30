@@ -69,6 +69,8 @@ _SPECIAL: dict[str, dict[str, tuple[str, str]]] = {
         "billing": ("billingapi.apigw.gov-ntruss.com", "/billing/v1"),
         # The government zone runs Sub Account API v2 (different paths and paging).
         "subaccount": ("subaccount.apigw.gov-ntruss.com", "/api/v2"),
+        # Legacy STS (/api/v1); the guide also has Standardized STS v2 (/api/v2), not listed.
+        "sts": ("sts.apigw.gov-ntruss.com", "/api/v1"),
     },
     "fin": {
         "billing": ("billingapi.apigw-pub.fin-ntruss.com", "/billing/v1"),

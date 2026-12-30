@@ -673,21 +673,25 @@ def test_verify_rejects_odd_success_bodies(monkeypatch, tmp_path, response, expe
 
 
 def test_verify_success_and_zones_without_sts(monkeypatch, tmp_path):
-    write_config(monkeypatch, tmp_path, PROFILE + PROFILE.replace("test-pub", "test-gov")
-                 .replace("= pub", "= gov"))
+    write_config(monkeypatch, tmp_path, PROFILE
+                 + PROFILE.replace("test-pub", "test-gov").replace("= pub", "= gov")
+                 + PROFILE.replace("test-pub", "test-fin").replace("= pub", "= fin"))
     sent = []
 
     def handler(req):
-        sent.append(req.url.host)
+        sent.append(f"{req.url.host}{req.url.path}")
         return httpx.Response(200, json={"id": "123", "loginAlias": "me", "userType": "Sub"})
 
     server = server_with(monkeypatch, handler)
     out = asyncio.run(server.ncp_profiles(verify=True))
     by = {p["name"]: p["identity"] for p in out["profiles"]}
-    assert by["test-pub"] == {"id": "123", "loginAlias": "me", "userType": "Sub"}
-    assert by["test-gov"] == {"error": "verify not available in this zone (gov): NCP STS "
-                                       "caller-identity is documented for pub only"}
-    assert sent == ["sts.apigw.ntruss.com"]
+    ok = {"id": "123", "loginAlias": "me", "userType": "Sub"}
+    assert by["test-pub"] == ok
+    assert by["test-gov"] == ok   # #22: gov STS is sts.apigw.gov-ntruss.com/api/v1
+    assert by["test-fin"] == {"error": "verify not available in this zone (fin): NCP STS "
+                                       "is not on this zone's service list"}
+    assert sorted(sent) == ["sts.apigw.gov-ntruss.com/api/v1/caller-identity",
+                            "sts.apigw.ntruss.com/api/v1/caller-identity"]
 
 
 @pytest.mark.parametrize("bad", ["", "  ", 0, [], {}, False])
