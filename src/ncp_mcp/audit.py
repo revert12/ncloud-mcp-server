@@ -11,9 +11,12 @@ Parameter and body values are never written: they can hold passwords or init scr
 Only their top-level key names are. ``result`` is one of
   * ok       - HTTP status below 400
   * error    - HTTP status 400 or above, or a network error before the request was sent
-  * unknown  - timeout or broken connection after sending: NCP may have applied it
+  * unknown  - NCP may have applied it: a timeout or broken connection after sending, HTTP 502
+               or 504 from the gateway, an internal error, or the call cancelled in flight
   * rejected - refused before sending (not in NCP_WRITE_ALLOWLIST, unknown profile, bad input)
 Rejected calls are logged too: they show what the agent tried to change, and cost nothing.
+``target`` is host/path once the request is built, else the 'service:action' that was asked
+for (a rejected call, e.g. "vserver:stopServerInstances").
 
 Writing the line must never change the write's result: a failure adds 'audit_warning' to the
 result instead (the request has already been sent by then).
@@ -77,7 +80,7 @@ def record(
         "result": result,
     }
     try:
-        with open(file, "a", encoding="utf-8") as fh:
+        with open(file, "a", encoding="utf-8", newline="\n") as fh:  # LF on Windows too
             fh.write(json.dumps(line, ensure_ascii=False) + "\n")
     except Exception as exc:  # noqa: BLE001 - the write itself already happened
         return f"audit log not written ({type(exc).__name__}); NCP_MCP_AUDIT_LOG={file}"

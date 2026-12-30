@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import random
+import traceback
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -66,6 +68,19 @@ def _semaphore() -> asyncio.Semaphore:
     if _sem is None:
         _sem = asyncio.Semaphore(MAX_CONCURRENCY)
     return _sem
+
+
+_log = logging.getLogger("ncp_mcp")
+
+
+def log_internal(exc: BaseException) -> None:
+    """Log where an unexpected exception was raised: file, line and function of each frame.
+
+    Never the exception message or source lines: they can hold request values.
+    """
+    frames = traceback.extract_tb(exc.__traceback__)[-6:]
+    where = " > ".join(f"{os.path.basename(f.filename)}:{f.lineno}:{f.name}" for f in frames)
+    _log.error("internal error (%s) at %s", type(exc).__name__, where or "?")
 
 
 async def _sleep(seconds: float) -> None:  # patched in tests
@@ -422,6 +437,7 @@ async def _get_page(
     except CallError as exc:
         return 0, None, str(exc)
     except Exception as exc:  # noqa: BLE001 - keep what the other pages returned
+        log_internal(exc)
         return 0, None, f"internal error ({type(exc).__name__})"
     return st, more, None
 

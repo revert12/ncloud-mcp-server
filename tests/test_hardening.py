@@ -354,7 +354,9 @@ def test_large_json_error_body_is_capped():
             max_chars=20_000)
     assert r["status"] == 500 and len(json.dumps(r, ensure_ascii=False)) <= 20_000
     assert isinstance(r["error"], str) and r["error"].startswith('{"error"')
-    assert "result exceeded" in r["truncated"]["reason"]
+    reason = r["truncated"]["reason"]
+    assert reason.startswith("the error body exceeded") and "error is cut JSON text" in reason
+    assert "fields" not in reason  # columns cannot shrink an error body
 
 
 def test_small_error_body_is_untouched():
@@ -879,6 +881,69 @@ def test_audit_records_rejected_writes(monkeypatch, tmp_path):
     assert a["result"] == "rejected" and a["status"] is None and a["body_keys"] == ["password"]
     assert a["target"] == "subaccount:/sub-accounts/1" and a["profile"] == "test-pub"
     assert b["result"] == "rejected" and b["profile"] == "nope-pub" and b["zone"] is None
+
+
+@pytest.mark.parametrize("status,result", [(502, "unknown"), (504, "unknown"), (500, "error"),
+                                           (503, "error")])
+def test_write_gateway_errors_may_have_been_applied(monkeypatch, tmp_path, status, result):
+    log = _audit_setup(monkeypatch, tmp_path)
+    server = server_with(monkeypatch, lambda req: httpx.Response(status, text="gateway"))
+    out = asyncio.run(server.ncp_write("subaccount", "/sub-accounts", "POST", body={}))
+    assert out["status"] == status
+    assert ("may or may not have been applied" in out.get("warning", "")) == (result == "unknown")
+    (rec,) = lines(log)
+    assert rec["result"] == result and rec["status"] == status
+
+
+def test_write_internal_error_after_sending_is_unknown(monkeypatch, tmp_path, caplog):
+    from ncp_mcp import client
+
+    log = _audit_setup(monkeypatch, tmp_path)
+    server = server_with(monkeypatch, lambda req: httpx.Response(201, json={"ok": True}))
+
+    def boom(*a, **k):
+        raise KeyError("Hunter2!Secret")
+
+    monkeypatch.setattr(client, "cap_result", boom)  # fails after NCP answered
+    out = asyncio.run(server.ncp_write("subaccount", "/sub-accounts", "POST",
+                                       body={"password": "Hunter2!Secret"}))
+    assert out["error"].startswith("internal error (KeyError)")
+    assert "may or may not have been applied" in out["error"]
+    (rec,) = lines(log)
+    assert rec["result"] == "unknown"
+    # stderr names where it failed, never the exception's text (it can hold request values)
+    logged = caplog.text
+    assert "KeyError" in logged and "client.py" in logged and "Hunter2" not in logged
+
+
+def test_cancelled_write_is_still_audited(monkeypatch, tmp_path):
+    log = _audit_setup(monkeypatch, tmp_path)
+    started = asyncio.Event()
+
+    async def slow(req):
+        started.set()
+        await asyncio.sleep(3600)
+
+    server = server_with(monkeypatch, slow)
+
+    async def go():
+        task = asyncio.create_task(server.ncp_write("subaccount", "/sub-accounts", "POST", body={}))
+        await started.wait()  # the request is in flight
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    (rec,) = lines(log)
+    assert rec["result"] == "unknown" and rec["status"] is None and rec["profile"] == "test-pub"
+
+
+def test_audit_lines_end_with_lf(monkeypatch, tmp_path):
+    log = _audit_setup(monkeypatch, tmp_path)
+    server = server_with(monkeypatch, lambda req: httpx.Response(201, json={}))
+    asyncio.run(server.ncp_write("subaccount", "/sub-accounts", "POST", body={}))
+    raw = log.read_bytes()
+    assert raw.endswith(b"}\n") and b"\r" not in raw
 
 
 def test_audit_failure_only_warns(monkeypatch, tmp_path):

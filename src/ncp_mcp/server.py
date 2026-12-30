@@ -30,7 +30,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from . import __version__, audit, docs, endpoints, guard
-from .client import MAX_RESULT_CHARS, TIMEOUT, CallError, SendError, call
+from .client import MAX_RESULT_CHARS, TIMEOUT, CallError, SendError, call, log_internal
 from .config import DEFAULT_PATH, LoadResult, Profile, load_profiles
 
 MAX_CALLS = 50
@@ -120,7 +120,8 @@ mcp = MCPServer(
         "When more than one profile exists, every call must name its profile; pick the one that "
         "matches the account the user is asking about and ask the user if unsure. "
         "ncp_profiles(verify=true) shows which NCP account/user each key really belongs to. "
-        "Shared-gateway services use https://ncloud.apigw.<zone>/<service>/v2/<action> "
+        "Shared-gateway services use <zone gateway>/<service>/v2/<action> "
+        "(pub: https://ncloud.apigw.ntruss.com) "
         "(e.g. service='vserver', action='getServerInstanceList'); responseFormatType=json "
         "is added automatically. List parameters are passed as JSON arrays and are "
         "expanded to name.1, name.2. ncp_read runs 1-50 read-only calls at once. "
@@ -193,8 +194,17 @@ def _pick(profile: str | None, res: LoadResult | None = None) -> Profile:
     )
 
 
+# A write whose outcome cannot be told from the answer: NCP may have applied it.
+_MAY_BE_APPLIED = ("the request may or may not have been applied by NCP. "
+                   "Check the resource state before sending it again.")
+# Gateway errors that can come after the service received the request (502 bad gateway,
+# 504 gateway timeout): the write may have been applied although the status is an error.
+_GATEWAY_UNSURE = frozenset({502, 504})
+
+
 def _unexpected(exc: Exception) -> dict[str, Any]:
-    # Never echo request details: only the exception type.
+    # Never echo request details: only the exception type (stderr gets where it was raised).
+    log_internal(exc)
     return {"error": f"internal error ({type(exc).__name__}); the request was not completed"}
 
 
@@ -206,6 +216,14 @@ async def _write(profile: str | None, service: Any, action: Any, method: Any, pa
     status: int | None = None
     request_id: str | None = None
     outcome = "rejected"  # until a request is sent
+
+    def log() -> str | None:
+        return audit.record(
+            profile=picked.name if picked else profile, zone=picked.zone if picked else None,
+            method=method, target=target, params=params, body=body, status=status,
+            request_id=request_id, result=outcome,
+        )
+
     try:
         picked = _pick(profile)
         try:
@@ -219,6 +237,9 @@ async def _write(profile: str | None, service: Any, action: Any, method: Any, pa
         target = out["request"].split(" ", 1)[1].removeprefix("https://")
         request_id = audit.request_id(out.get("data", out.get("error")))
         outcome = "ok" if status < 400 else "error"
+        if status in _GATEWAY_UNSURE:
+            outcome = "unknown"
+            out["warning"] = f"HTTP {status} from the API gateway: {_MAY_BE_APPLIED}"
     except SendError as exc:
         out = {"error": str(exc)}
         target = exc.target
@@ -226,13 +247,17 @@ async def _write(profile: str | None, service: Any, action: Any, method: Any, pa
     except CallError as exc:
         out = {"error": str(exc)}
     except Exception as exc:  # noqa: BLE001 - keep the MCP server alive
-        out = _unexpected(exc)
-        outcome = "unknown"  # it may have failed after sending
-    warning = audit.record(
-        profile=picked.name if picked else profile, zone=picked.zone if picked else None,
-        method=method, target=target, params=params, body=body, status=status,
-        request_id=request_id, result=outcome,
-    )
+        log_internal(exc)
+        # It may have failed after sending (e.g. while shaping the answer).
+        out = {"error": f"internal error ({type(exc).__name__}); {_MAY_BE_APPLIED}"}
+        outcome = "unknown"
+    except BaseException:
+        # Cancelled (or the process is stopping) while the request may be in flight: record it
+        # before the call unwinds, or the log would miss a write NCP may have applied.
+        outcome = "unknown"
+        log()
+        raise
+    warning = log()
     if warning:
         out["audit_warning"] = warning
     return out
