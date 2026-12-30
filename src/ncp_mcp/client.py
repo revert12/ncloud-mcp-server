@@ -267,26 +267,11 @@ def _check_inputs(params: Any, fields: Any, body: Any) -> None:
         raise CallError("body must be a JSON object or array")
 
 
-async def call(
-    http: httpx.AsyncClient,
-    profile: Profile,
-    service: str,
-    action: str,
-    method: str = "GET",
-    params: dict[str, Any] | None = None,
-    body: Any = None,
-    paginate: bool = True,
-    fields: list[str] | None = None,
-    mode: str = "read",
-    max_chars: int | None = None,
-    table: bool = False,
-) -> dict[str, Any]:
-    """Run one signed call and shape its result.
-
-    Read mode gives 'host' and 'request' as 'METHOD /path' (ncp_read lifts a host shared by
-    all its results to the top); write mode keeps 'request' as the full URL and 'read_only'.
-    'paging' is left out when the first response held the whole list (it says nothing then).
-    """
+def _checked_args(
+    mode: str, service: Any, method: Any, params: Any, fields: Any, body: Any,
+    paginate: Any, table: Any,
+) -> tuple[dict[str, Any], str]:
+    """Check a call's arguments; returns (params without empty paging values, METHOD)."""
     if mode not in ("read", "write"):
         # Every guard below depends on the mode: an unknown one must not skip them.
         raise CallError(f"unknown mode {mode!r}")
@@ -306,7 +291,11 @@ async def call(
     method = method.upper()
     if method not in guard.METHODS:
         raise CallError(f"unsupported method {method}")
+    return params, method
 
+
+def _target(profile: Profile, service: str, action: str) -> tuple[str, str, str, str, bool]:
+    """(host, service key, path, path under the base, shared gateway) of an allowed service."""
     try:
         host, base = endpoints.resolve(profile.zone, service)
     except endpoints.NotAllowed as exc:
@@ -318,6 +307,16 @@ async def call(
     path = _build_path(base, action)
     rel = path[len(base.rstrip("/")):]
     shared = endpoints.is_shared(profile.zone, service)
+    return host, service, path, rel, shared
+
+
+def _guard(mode: str, method: str, path: str, rel: str, service: str, action: str,
+           shared: bool) -> bool:
+    """Refuse what the mode may not send; returns whether the request is read-only.
+
+    Order: credential reads, then writes in read mode; in write mode, reads, then
+    NCP_ALLOW_WRITE, then NCP_WRITE_ALLOWLIST.
+    """
     why_write = guard.write_reason(method, rel, shared)
     read_only = why_write is None
     sensitive = guard.is_sensitive(rel)
@@ -354,15 +353,12 @@ async def call(
                    f"entr{'y was' if len(unread) == 1 else 'ies were'} not recognized; see "
                    "config_warnings in ncp_profiles." if unread else "")
             )
+    return read_only
 
-    if (shared or service in endpoints.JSON_PARAM_SERVICES) \
-            and "responseFormatType" not in params:
-        params["responseFormatType"] = "json"
 
-    status, data, attempts, cut = await _send(
-        http, profile, host, method, path, flatten_params(params), body, retry=read_only
-    )
-    limit = max_chars or MAX_RESULT_CHARS
+def _result_head(profile: Profile, mode: str, method: str, host: str, path: str, status: int,
+                 read_only: bool, attempts: int, cut: bool) -> dict[str, Any]:
+    """The fields every result starts with, in their order."""
     result: dict[str, Any] = {"profile": profile.name, "zone": profile.zone}
     if mode == "write":
         # One result per write: keep the full URL in one string and the read/write class
@@ -380,18 +376,24 @@ async def call(
         result["truncated"] = {"returned": None, "total": None,
                                "reason": f"the response is not JSON; only its first "
                                          f"{MAX_ERROR_BODY:,} characters are kept"}
-    if status >= 400:
-        result["error"] = data
-        if status in (400, 404):
-            hint = docs.hint(profile.zone, service, rel)
-            if hint:
-                result["hint"] = hint
-        cap_result(result, limit, field="error")
-        return result
+    return result
 
-    paging: dict[str, Any] | None = None
-    if read_only:
-        paging = await _paginate(http, profile, host, method, path, params, data, paginate)
+
+def _error_result(result: dict[str, Any], data: Any, zone: str, service: str, rel: str,
+                  limit: int) -> dict[str, Any]:
+    """An HTTP error: the body as 'error', a docs hint on 400/404, capped."""
+    result["error"] = data
+    if result["status"] in (400, 404):
+        hint = docs.hint(zone, service, rel)
+        if hint:
+            result["hint"] = hint
+    cap_result(result, limit, field="error")
+    return result
+
+
+def _data_result(result: dict[str, Any], data: Any, paging: dict[str, Any] | None,
+                 fields: list[str] | None, table: bool, limit: int) -> dict[str, Any]:
+    """A success: paging info, fields/table applied to the list, capped."""
     if paging is not None:
         data = paging.pop("_data")
         result["paging"] = paging
@@ -418,6 +420,48 @@ async def call(
     if p and p["complete"] is True and not p["auto"]:
         del result["paging"]  # whole list in the first response: one page, nothing to report
     return result
+
+
+async def call(
+    http: httpx.AsyncClient,
+    profile: Profile,
+    service: str,
+    action: str,
+    method: str = "GET",
+    params: dict[str, Any] | None = None,
+    body: Any = None,
+    paginate: bool = True,
+    fields: list[str] | None = None,
+    mode: str = "read",
+    max_chars: int | None = None,
+    table: bool = False,
+) -> dict[str, Any]:
+    """Run one signed call and shape its result.
+
+    Read mode gives 'host' and 'request' as 'METHOD /path' (ncp_read lifts a host shared by
+    all its results to the top); write mode keeps 'request' as the full URL and 'read_only'.
+    'paging' is left out when the first response held the whole list (it says nothing then).
+    Nothing is sent unless every check (arguments, service, mode guard) passed.
+    """
+    params, method = _checked_args(mode, service, method, params, fields, body, paginate, table)
+    host, service, path, rel, shared = _target(profile, service, action)
+    read_only = _guard(mode, method, path, rel, service, action, shared)
+
+    if (shared or service in endpoints.JSON_PARAM_SERVICES) \
+            and "responseFormatType" not in params:
+        params["responseFormatType"] = "json"
+
+    status, data, attempts, cut = await _send(
+        http, profile, host, method, path, flatten_params(params), body, retry=read_only
+    )
+    limit = max_chars or MAX_RESULT_CHARS
+    result = _result_head(profile, mode, method, host, path, status, read_only, attempts, cut)
+    if status >= 400:
+        return _error_result(result, data, profile.zone, service, rel, limit)
+    paging = None
+    if read_only:
+        paging = await _paginate(http, profile, host, method, path, params, data, paginate)
+    return _data_result(result, data, paging, fields, table, limit)
 
 
 def _summary(body: Any, limit: int = 200) -> str:
