@@ -304,7 +304,7 @@ async def call(
         if key in params and _int_param(params, key, lowest) is None:
             del params[key]  # None or "": not given (an empty 'pageNo=' is not sent either)
     method = method.upper()
-    if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+    if method not in guard.METHODS:
         raise CallError(f"unsupported method {method}")
 
     try:
@@ -355,7 +355,7 @@ async def call(
                    "config_warnings in ncp_profiles." if unread else "")
             )
 
-    if (endpoints.is_shared(profile.zone, service) or service in endpoints.JSON_PARAM_SERVICES) \
+    if (shared or service in endpoints.JSON_PARAM_SERVICES) \
             and "responseFormatType" not in params:
         params["responseFormatType"] = "json"
 
@@ -455,6 +455,16 @@ def _total_problem(node: dict, key: str) -> str:
             "completeness unknown")
 
 
+def _info(data: Any, *, auto: bool, complete: bool | None, pages: int, returned: int,
+          total: int | None, reason: str | None = None) -> dict[str, Any]:
+    """Paging info with the data under '_data'; 'reason' is left out when there is none."""
+    info = {"_data": data, "auto": auto, "complete": complete, "pages": pages,
+            "returned": returned, "total": total}
+    if reason is not None:
+        info["reason"] = reason
+    return info
+
+
 async def _paginate(
     http: httpx.AsyncClient,
     profile: Profile,
@@ -468,108 +478,125 @@ async def _paginate(
     """Return paging info (+ '_data' with merged items) or None when not a list response."""
     page = find_page(data)
     if page:
-        node, list_key, total = page
-        got = len(node[list_key])
-        if _int_param(params, "pageNo", 0) is not None:
-            return {"_data": data, "auto": False, "complete": False, "pages": 1,
-                    "returned": got, "total": None,
-                    "reason": "pageNo was given: this is one page only and totalRows counts "
-                              "only the items on this page"}
-        if total is None:
-            return {"_data": data, "auto": False, "complete": None, "pages": 1,
-                    "returned": got, "total": None, "reason": _total_problem(node, "totalRows")}
-        if got >= total:
-            return {"_data": data, "auto": False, "complete": True, "pages": 1,
-                    "returned": got, "total": total}
-        if not paginate:
-            return {"_data": data, "auto": False, "complete": False, "pages": 1,
-                    "returned": got, "total": total, "reason": "paginate=false"}
-        # Server returned fewer than totalRows: refetch consistently page by page. The page
-        # count is known, so the pages are requested together; _send keeps the process-wide
-        # limit on requests in flight and retries each page on 429/5xx/timeouts.
-        size = max(1, min(_int_param(params, "pageSize") or got or 100, MAX_PAGE_SIZE))
-        needed = -(-total // size)
-        count = min(needed, MAX_PAGES)
-        fetched = await asyncio.gather(*(
-            _get_page(http, profile, host, method, path, dict(params, pageNo=n, pageSize=size))
-            for n in range(1, count + 1)))
-        items: list = []
-        reason = None
-        prev: list | None = None
-        for page_no, (st, more, err) in enumerate(fetched, start=1):
-            reason = _page_failure(page_no, st, more, err)
-            if reason:
-                break
-            nxt = find_page(more)
-            if nxt is None:
-                reason = f"page {page_no} has no list with totalRows"
-                break
-            if nxt[1] != list_key:
-                reason = f"page {page_no} returned '{nxt[1]}' instead of '{list_key}'"
-                break
-            chunk = nxt[0][nxt[1]]
-            if chunk and chunk == prev:
-                reason = (f"page {page_no} repeated page {page_no - 1} "
-                          "(the API may have ignored pageNo)")
-                break
-            items.extend(chunk)
-            prev = chunk
-            if len(chunk) < size:
-                break
-        if reason is None and len(items) > total:
-            reason = f"more items ({len(items)}) than totalRows ({total}) were returned"
-        if reason is None and len(items) < total:
-            reason = (f"stopped at the {MAX_PAGES}-page limit" if needed > MAX_PAGES
-                      else "fewer items than totalRows were returned")
-        node[list_key] = items
-        node["totalRows"] = total
-        return {"_data": data, "auto": True, "complete": reason is None, "pages": count,
-                "returned": len(items), "total": total, **({"reason": reason} if reason else {})}
-
+        return await _page_total_rows(http, profile, host, method, path, params, data,
+                                      paginate, page)
     if find_rest_page(data):
-        items = list(data["items"])
-        total = as_count(data.get("totalItems"))
-        if _int_param(params, "page", 0) is not None:
-            return {"_data": data, "auto": False, "complete": not data["hasNext"], "pages": 1,
-                    "returned": len(items), "total": total,
-                    **({"reason": "page was given: this is one page only"} if data["hasNext"] else {})}
-        if not data["hasNext"]:
-            return {"_data": data, "auto": False, "complete": True, "pages": 1,
-                    "returned": len(items), "total": total}
-        if not paginate:
-            return {"_data": data, "auto": False, "complete": False, "pages": 1,
-                    "returned": len(items), "total": total, "reason": "paginate=false"}
-        # One page at a time: only hasNext says whether another page exists.
-        size = min(_int_param(params, "size") or len(items) or 10, MAX_PAGE_SIZE)
-        pages, reason, has_next = 1, None, True
-        prev = items
-        for page_no in range(1, MAX_PAGES):
-            st, more, err = await _get_page(http, profile, host, method, path,
-                                            dict(params, page=page_no, size=size))
-            pages += 1
-            reason = _page_failure(page_no, st, more, err)
-            if reason:
-                break
-            if not find_rest_page(more):
-                reason = f"page {page_no} has no 'items' list and 'hasNext' flag"
-                break
-            if more["items"] and more["items"] == prev:
-                reason = (f"page {page_no} repeated page {page_no - 1} "
-                          "(the API may have ignored page)")
-                break
-            items.extend(more["items"])
-            prev = more["items"]
-            has_next = more["hasNext"]
-            if not has_next or not more["items"]:
-                break
-        else:
-            reason = f"stopped at the {MAX_PAGES}-page limit"
-        if reason is None and has_next:
-            reason = "server still reports more pages"
-        data = dict(data, items=items, hasNext=False if reason is None else data["hasNext"])
-        return {"_data": data, "auto": True, "complete": reason is None, "pages": pages,
-                "returned": len(items), "total": total, **({"reason": reason} if reason else {})}
+        return await _page_rest(http, profile, host, method, path, params, data, paginate)
+    return _page_other(data)
 
+
+async def _page_total_rows(
+    http: httpx.AsyncClient, profile: Profile, host: str, method: str, path: str,
+    params: dict[str, Any], data: Any, paginate: bool, page: tuple[dict, str, int | None],
+) -> dict[str, Any]:
+    """Shared gateway: a list with totalRows, refetched page by page when it is incomplete."""
+    node, list_key, total = page
+    got = len(node[list_key])
+    if _int_param(params, "pageNo", 0) is not None:
+        return _info(data, auto=False, complete=False, pages=1, returned=got, total=None,
+                     reason="pageNo was given: this is one page only and totalRows counts "
+                            "only the items on this page")
+    if total is None:
+        return _info(data, auto=False, complete=None, pages=1, returned=got, total=None,
+                     reason=_total_problem(node, "totalRows"))
+    if got >= total:
+        return _info(data, auto=False, complete=True, pages=1, returned=got, total=total)
+    if not paginate:
+        return _info(data, auto=False, complete=False, pages=1, returned=got, total=total,
+                     reason="paginate=false")
+    # Server returned fewer than totalRows: refetch consistently page by page. The page
+    # count is known, so the pages are requested together; _send keeps the process-wide
+    # limit on requests in flight and retries each page on 429/5xx/timeouts.
+    size = max(1, min(_int_param(params, "pageSize") or got or 100, MAX_PAGE_SIZE))
+    needed = -(-total // size)
+    count = min(needed, MAX_PAGES)
+    fetched = await asyncio.gather(*(
+        _get_page(http, profile, host, method, path, dict(params, pageNo=n, pageSize=size))
+        for n in range(1, count + 1)))
+    items: list = []
+    reason = None
+    prev: list | None = None
+    for page_no, (st, more, err) in enumerate(fetched, start=1):
+        reason = _page_failure(page_no, st, more, err)
+        if reason:
+            break
+        nxt = find_page(more)
+        if nxt is None:
+            reason = f"page {page_no} has no list with totalRows"
+            break
+        if nxt[1] != list_key:
+            reason = f"page {page_no} returned '{nxt[1]}' instead of '{list_key}'"
+            break
+        chunk = nxt[0][nxt[1]]
+        if chunk and chunk == prev:
+            reason = (f"page {page_no} repeated page {page_no - 1} "
+                      "(the API may have ignored pageNo)")
+            break
+        items.extend(chunk)
+        prev = chunk
+        if len(chunk) < size:
+            break
+    if reason is None and len(items) > total:
+        reason = f"more items ({len(items)}) than totalRows ({total}) were returned"
+    if reason is None and len(items) < total:
+        reason = (f"stopped at the {MAX_PAGES}-page limit" if needed > MAX_PAGES
+                  else "fewer items than totalRows were returned")
+    node[list_key] = items
+    node["totalRows"] = total
+    return _info(data, auto=True, complete=reason is None, pages=count, returned=len(items),
+                 total=total, reason=reason)
+
+
+async def _page_rest(
+    http: httpx.AsyncClient, profile: Profile, host: str, method: str, path: str,
+    params: dict[str, Any], data: Any, paginate: bool,
+) -> dict[str, Any]:
+    """REST APIs with 'items' and 'hasNext': followed one page at a time."""
+    items = list(data["items"])
+    total = as_count(data.get("totalItems"))
+    if _int_param(params, "page", 0) is not None:
+        return _info(data, auto=False, complete=not data["hasNext"], pages=1,
+                     returned=len(items), total=total,
+                     reason="page was given: this is one page only" if data["hasNext"] else None)
+    if not data["hasNext"]:
+        return _info(data, auto=False, complete=True, pages=1, returned=len(items), total=total)
+    if not paginate:
+        return _info(data, auto=False, complete=False, pages=1, returned=len(items), total=total,
+                     reason="paginate=false")
+    # One page at a time: only hasNext says whether another page exists.
+    size = min(_int_param(params, "size") or len(items) or 10, MAX_PAGE_SIZE)
+    pages, reason, has_next = 1, None, True
+    prev = items
+    for page_no in range(1, MAX_PAGES):
+        st, more, err = await _get_page(http, profile, host, method, path,
+                                        dict(params, page=page_no, size=size))
+        pages += 1
+        reason = _page_failure(page_no, st, more, err)
+        if reason:
+            break
+        if not find_rest_page(more):
+            reason = f"page {page_no} has no 'items' list and 'hasNext' flag"
+            break
+        if more["items"] and more["items"] == prev:
+            reason = (f"page {page_no} repeated page {page_no - 1} "
+                      "(the API may have ignored page)")
+            break
+        items.extend(more["items"])
+        prev = more["items"]
+        has_next = more["hasNext"]
+        if not has_next or not more["items"]:
+            break
+    else:
+        reason = f"stopped at the {MAX_PAGES}-page limit"
+    if reason is None and has_next:
+        reason = "server still reports more pages"
+    data = dict(data, items=items, hasNext=False if reason is None else data["hasNext"])
+    return _info(data, auto=True, complete=reason is None, pages=pages, returned=len(items),
+                 total=total, reason=reason)
+
+
+def _page_other(data: Any) -> dict[str, Any] | None:
+    """Other list shapes: an incomplete first page is reported, not followed."""
     # Other list shapes (government Sub Account v2: totalElements; sourcecommit:
     # {"result": {"total", "repository"}}; vnks: {"clusters"}) are not followed automatically.
     # An incomplete first page is reported, and a list without a total says completeness is unknown.
@@ -582,14 +609,14 @@ async def _paginate(
         if total_key is None:
             if len(node) > 1:  # a detail object that holds a list, not a list response
                 return None
-            return {"_data": data, "auto": False, "complete": None, "pages": 1,
-                    "returned": got, "total": None,
-                    "reason": "the response has no total or paging fields; completeness unknown"}
+            return _info(data, auto=False, complete=None, pages=1, returned=got, total=None,
+                         reason="the response has no total or paging fields; "
+                                "completeness unknown")
         total = as_count(node[total_key])
-        info = {"_data": data, "auto": False, "complete": got >= total, "pages": 1,
-                "returned": got, "total": total}
+        reason = None
         if got < total:
-            info["reason"] = (f"only the first page was returned ({total_key}={total}); "
-                              "request further pages explicitly")
-        return info
+            reason = (f"only the first page was returned ({total_key}={total}); "
+                      "request further pages explicitly")
+        return _info(data, auto=False, complete=got >= total, pages=1, returned=got,
+                     total=total, reason=reason)
     return None

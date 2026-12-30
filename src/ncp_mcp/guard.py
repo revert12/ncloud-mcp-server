@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 
 READ_VERBS = frozenset({"get", "list", "describe", "check", "search", "view", "find"})
 
@@ -174,7 +175,8 @@ def write_allowed() -> bool:
 
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
-_SERVICE_RE = re.compile(r"[a-z][a-z0-9]{1,40}")
+# A service key, matched with fullmatch. endpoints.py uses it too.
+SERVICE_RE = re.compile(r"[a-z][a-z0-9]{1,40}")
 MAX_SHOWN = 120  # a reported entry is cut to this many characters
 
 
@@ -183,14 +185,42 @@ def shown(raw: str) -> str:
     return raw if len(raw) <= MAX_SHOWN else raw[:MAX_SHOWN] + "…"
 
 
+def split_entries(env_name: str) -> list[str]:
+    """The non-empty entries of a comma-separated environment setting, stripped."""
+    return [e for e in (raw.strip() for raw in os.environ.get(env_name, "").split(",")) if e]
+
+
+def entry_shape_problem(entry: str, wildcard_hint: str) -> str | None:
+    """Why ``entry`` is refused before it is parsed ('*', quotes, ';'), else None.
+
+    ``wildcard_hint`` ends the wildcard message: 'action' -> '...; list each action'.
+    """
+    if "*" in entry:
+        return f"wildcards are not supported; list each {wildcard_hint}"
+    if any(q in entry for q in "\"'"):
+        return "remove the quotes around the entry"
+    if ";" in entry:
+        return "separate entries with ',' (not ';')"
+    return None
+
+
+def entry_problems(
+    env_name: str, parse: Callable[[str], tuple[object | None, str | None]]
+) -> list[dict[str, str]]:
+    """Entries of ``env_name`` that ``parse`` (entry -> (value, why)) refuses, with the reason."""
+    out = []
+    for entry in split_entries(env_name):
+        value, why = parse(entry)
+        if value is None:
+            out.append({"setting": env_name, "entry": shown(entry), "problem": why})
+    return out
+
+
 def _parse_entry(entry: str) -> tuple[str | None, str | None]:
     """('METHOD service:/action', None) for a usable entry, else (None, why it is not)."""
-    if "*" in entry:
-        return None, "wildcards are not supported; list each action"
-    if any(q in entry for q in "\"'"):
-        return None, "remove the quotes around the entry"
-    if ";" in entry:
-        return None, "separate entries with ',' (not ';')"
+    why = entry_shape_problem(entry, "action")
+    if why:
+        return None, why
     method, _, rest = entry.partition(" ")
     if not rest.strip():  # no method given
         method, rest = "GET", entry
@@ -200,7 +230,7 @@ def _parse_entry(entry: str) -> tuple[str | None, str | None]:
     if not sep:
         return None, "no ':' between service and action (e.g. 'vserver:stopServerInstances')"
     svc, act = svc.strip().lower(), act.strip()
-    if not _SERVICE_RE.fullmatch(svc):
+    if not SERVICE_RE.fullmatch(svc):
         return None, "the service is not a service key (lowercase letters and digits)"
     if not act or not valid_action(act):
         return None, ("the action is not a path (letters, digits, '-', '_', '.', '/'); "
@@ -215,26 +245,13 @@ def write_allowlist() -> frozenset[str]:
     call's action passes valid_action and its method is one of METHODS) and reported by
     write_allowlist_problems.
     """
-    out = set()
-    for raw in os.environ.get("NCP_WRITE_ALLOWLIST", "").split(","):
-        entry = raw.strip()
-        if entry:
-            key, _ = _parse_entry(entry)
-            if key:
-                out.add(key)
-    return frozenset(out)
+    keys = (_parse_entry(entry)[0] for entry in split_entries("NCP_WRITE_ALLOWLIST"))
+    return frozenset(k for k in keys if k)
 
 
 def write_allowlist_problems() -> list[dict[str, str]]:
     """NCP_WRITE_ALLOWLIST entries that were not recognized, verbatim, with the reason."""
-    out = []
-    for raw in os.environ.get("NCP_WRITE_ALLOWLIST", "").split(","):
-        entry = raw.strip()
-        if entry:
-            key, why = _parse_entry(entry)
-            if key is None:
-                out.append({"setting": "NCP_WRITE_ALLOWLIST", "entry": shown(entry), "problem": why})
-    return out
+    return entry_problems("NCP_WRITE_ALLOWLIST", _parse_entry)
 
 
 def write_key(method: str, service: str, action: str) -> str:
