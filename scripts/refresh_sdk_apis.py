@@ -20,6 +20,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from make_docs_spec import write_atomic
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "tests" / "data" / "ncp_sdk_apis.txt"
 SPEC = ROOT / "src" / "ncp_mcp" / "data" / "ncp_docs.json"
@@ -54,7 +58,7 @@ def write(rows: list[tuple[str, str, str]], rev: str, total: int) -> None:
         "# Refresh: uv run python scripts/refresh_sdk_apis.py (see CONTRIBUTING.md).",
     ]
     lines += [" ".join(r) for r in rows]
-    OUT.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+    write_atomic(OUT, ("\n".join(lines) + "\n").encode("utf-8"))  # never a half-written list
 
 
 def main(argv: list[str] | None = None) -> int:
