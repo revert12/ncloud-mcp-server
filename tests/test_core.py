@@ -93,8 +93,7 @@ def test_resolve_zones():
     assert endpoints.resolve("gov", "subaccount") == ("subaccount.apigw.gov-ntruss.com", "/api/v2")
     assert endpoints.resolve("fin", "billing") == ("billingapi.apigw-pub.fin-ntruss.com", "/billing/v1")
     assert endpoints.resolve("gov", "sts") == ("sts.apigw.gov-ntruss.com", "/api/v1")  # #22
-    with pytest.raises(endpoints.NotAllowed):
-        endpoints.resolve("fin", "sts")          # not on the fin list
+    assert endpoints.resolve("fin", "sts") == ("sts.apigw.fin-ntruss.com", "/api/v1")
     with pytest.raises(endpoints.NotAllowed):
         endpoints.resolve("pub", "madeupservice")
     assert endpoints.resolve("fin", "vserver")[0] == "fin-ncloud.apigw.fin-ntruss.com"

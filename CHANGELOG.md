@@ -7,6 +7,16 @@ your configuration. Those entries are marked **Breaking**.
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-30
+
+### Added
+- `sts` in the financial zone: `sts.apigw.fin-ntruss.com/api/v1`. `ncp_profiles(verify=true)`
+  now confirms the key owner in every zone, and `ncp_search_docs` / `ncp_get_doc` list the
+  financial STS pages. The financial guide's STS overview names
+  `subaccount.apigw.fin-ntruss.com`, but all four STS operation pages use
+  `sts.apigw.fin-ntruss.com`, as the public and government overviews do; the overview is
+  taken as a typo. Not checked by a live call.
+
 ## [0.9.2] - 2026-12-30
 
 ### Added
@@ -432,7 +442,8 @@ No git tag exists for this version.
 - Automatic paging and a gateway host allowlist.
 - gitleaks pre-commit hook and GitHub Actions (gitleaks, pytest).
 
-[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/revert12/ncloud-mcp-server/compare/v0.8.3...v0.9.0

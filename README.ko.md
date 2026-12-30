@@ -86,7 +86,7 @@ Python 3.10 이상, [uv](https://docs.astral.sh/uv/) 필요.
 **Claude Code** — 명령 한 줄로 등록합니다.
 
 ```sh
-claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.2
+claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.3
 ```
 
 `--scope`로 등록 위치를 고릅니다.
@@ -104,13 +104,13 @@ claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.2
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.9.2"]
+      "args": ["ncloud-mcp-server@0.9.3"]
     }
   }
 }
 ```
 
-버전을 고정(`@0.9.2`)해 쓰는 것을 권장합니다. 패키지는 [PyPI](https://pypi.org/project/ncloud-mcp-server/)에 올라 있습니다.
+버전을 고정(`@0.9.3`)해 쓰는 것을 권장합니다. 패키지는 [PyPI](https://pypi.org/project/ncloud-mcp-server/)에 올라 있습니다.
 
 ## 자격증명
 
@@ -133,8 +133,7 @@ ncloud_zone = gov
 - 프로필 이름은 소문자·숫자·하이픈이고 **끝이 존과 같아야** 합니다(`-pub`, `-gov`, `-fin`). 이름만 봐도 존을 알 수 있게 하기 위해서입니다. 그래서 `[DEFAULT]`는 쓸 수 없습니다.
 - 프로필이 2개 이상이면 호출할 때마다 `profile`을 지정해야 합니다. 기본 프로필은 없습니다.
 - 사용 가능한 프로필 이름은 서버 시작 시 도구 정의에 선택 목록으로 들어갑니다. 프로필을 바꾸면 MCP 서버를 다시 시작하세요.
-- `ncp_profiles(verify=true)`는 각 키가 실제로 어느 NCP 계정·사용자의 키인지 STS(`caller-identity`)로 확인해 보여 줍니다. `pub`·`gov` 프로필에서 쓸 수 있고,
-  금융 존은 STS가 서비스 목록에 없어 `fin` 프로필은 `verify not available in this zone`으로 답합니다.
+- `ncp_profiles(verify=true)`는 각 키가 실제로 어느 NCP 계정·사용자의 키인지 STS(`caller-identity`)로 확인해 보여 줍니다. 세 존 모두 쓸 수 있습니다.
 
 Ncloud CLI는 `--profile <이름>`으로 같은 프로필을 쓸 수 있습니다.
 
@@ -173,7 +172,7 @@ claude mcp add ncloud --scope user \
   -e NCP_ALLOW_WRITE=true \
   -e NCP_WRITE_ALLOWLIST="vserver:stopServerInstances,vserver:startServerInstances" \
   -e NCP_MCP_AUDIT_LOG="$HOME/ncloud-mcp-audit.jsonl" \
-  -- uvx ncloud-mcp-server@0.9.2
+  -- uvx ncloud-mcp-server@0.9.3
 ```
 
 다른 클라이언트는 서버 항목에 `"env"`를 넣습니다.
@@ -184,7 +183,7 @@ claude mcp add ncloud --scope user \
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.9.2"],
+      "args": ["ncloud-mcp-server@0.9.3"],
       "env": {
         "NCP_ALLOW_WRITE": "true",
         "NCP_WRITE_ALLOWLIST": "vserver:stopServerInstances,POST subaccount:/sub-accounts",
@@ -225,7 +224,7 @@ claude mcp add ncloud --scope user \
 | 공용 게이트웨이(`/<service>/v2/<action>`) | `ncloud.apigw.ntruss.com` | `ncloud.apigw.gov-ntruss.com` | `fin-ncloud.apigw.fin-ntruss.com` |
 | `billing` | `billingapi.apigw.ntruss.com/billing/v1` | `billingapi.apigw.gov-ntruss.com/billing/v1` | `billingapi.apigw-pub.fin-ntruss.com/billing/v1` |
 | `subaccount` | `subaccount.apigw.ntruss.com/api/v1` | `subaccount.apigw.gov-ntruss.com/api/v2`(Sub Account API v2) | - |
-| `sts` | `sts.apigw.ntruss.com/api/v1` | `sts.apigw.gov-ntruss.com/api/v1` | - |
+| `sts` | `sts.apigw.ntruss.com/api/v1` | `sts.apigw.gov-ntruss.com/api/v1` | `sts.apigw.fin-ntruss.com/api/v1` |
 | `vnks` | `nks.apigw.ntruss.com/vnks/v2` | - | - |
 | `vses` / `vses2` | `vpcsearchengine.apigw.ntruss.com/api/v1`, `/api/v2` | - | - |
 | `vcdss` | `clouddatastreamingservice.apigw.ntruss.com/api/v1` | - | - |

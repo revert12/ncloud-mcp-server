@@ -686,12 +686,21 @@ def test_verify_success_and_zones_without_sts(monkeypatch, tmp_path):
     out = asyncio.run(server.ncp_profiles(verify=True))
     by = {p["name"]: p["identity"] for p in out["profiles"]}
     ok = {"id": "123", "loginAlias": "me", "userType": "Sub"}
-    assert by["test-pub"] == ok
-    assert by["test-gov"] == ok   # #22: gov STS is sts.apigw.gov-ntruss.com/api/v1
-    assert by["test-fin"] == {"error": "verify not available in this zone (fin): NCP STS "
-                                       "is not on this zone's service list"}
-    assert sorted(sent) == ["sts.apigw.gov-ntruss.com/api/v1/caller-identity",
+    assert by == {"test-pub": ok, "test-gov": ok, "test-fin": ok}   # #22, fin STS
+    assert sorted(sent) == ["sts.apigw.fin-ntruss.com/api/v1/caller-identity",
+                            "sts.apigw.gov-ntruss.com/api/v1/caller-identity",
                             "sts.apigw.ntruss.com/api/v1/caller-identity"]
+
+
+def test_verify_on_a_zone_without_sts(monkeypatch, tmp_path):
+    write_config(monkeypatch, tmp_path, PROFILE)
+    real = endpoints.allowed_services
+    monkeypatch.setattr(endpoints, "allowed_services",
+                        lambda zone: [s for s in real(zone) if s != "sts"])
+    server = server_with(monkeypatch, never)
+    ident = asyncio.run(server.ncp_profiles(verify=True))["profiles"][0]["identity"]
+    assert ident == {"error": "verify not available in this zone (pub): NCP STS "
+                              "is not on this zone's service list"}
 
 
 @pytest.mark.parametrize("bad", ["", "  ", 0, [], {}, False])
