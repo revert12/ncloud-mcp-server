@@ -14,7 +14,7 @@ API마다 도구를 하나씩 만들지 않고, **서명된 범용 호출 도구
 
 | 도구 | 설명 |
 |---|---|
-| `ncp_profiles` | 사용 가능한 프로필·존, 규칙에 어긋나 꺼진 프로필과 이유, 쓰기 허용 여부, 읽은 자격증명 파일, 읽지 못한 설정 항목. `verify=true`면 키 주인(계정 ID·로그인 별칭·메인/서브) 확인(`pub` 프로필만) (비밀값은 반환하지 않음) |
+| `ncp_profiles` | 사용 가능한 프로필·존, 규칙에 어긋나 꺼진 프로필과 이유, 쓰기 허용 여부, 읽은 자격증명 파일, 읽지 못한 설정 항목. `verify=true`면 키 주인(계정 ID·로그인 별칭·메인/서브) 확인 (비밀값은 반환하지 않음) |
 | `ncp_search_docs` | 패키지에 들어 있는 API 가이드 명세에서 동작을 이름이나 단어(한국어·영어)로 찾기. 오프라인, 인증 정보 불필요 |
 | `ncp_get_doc` | 동작의 HTTP 메서드, 파라미터(타입·필수 여부·허용 값·기본값), 가이드 페이지, `ncp_read`/`ncp_write` 중 무엇으로 실행하는지 표시. 오프라인, 인증 정보 불필요 |
 | `ncp_read` | **조회 전용** API 호출 1~50건(동시 5건). 서명, `responseFormatType=json`, 목록 파라미터 펼치기, 페이지 자동 넘김, `fields`로 필요한 필드만 반환. 항목별 실패는 다른 항목에 영향 없음 |
@@ -86,7 +86,7 @@ Python 3.10 이상, [uv](https://docs.astral.sh/uv/) 필요.
 **Claude Code** — 명령 한 줄로 등록합니다.
 
 ```sh
-claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.3
+claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.4
 ```
 
 `--scope`로 등록 위치를 고릅니다.
@@ -104,13 +104,13 @@ claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.3
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.9.3"]
+      "args": ["ncloud-mcp-server@0.9.4"]
     }
   }
 }
 ```
 
-버전을 고정(`@0.9.3`)해 쓰는 것을 권장합니다. 패키지는 [PyPI](https://pypi.org/project/ncloud-mcp-server/)에 올라 있습니다.
+버전을 고정(`@0.9.4`)해 쓰는 것을 권장합니다. 패키지는 [PyPI](https://pypi.org/project/ncloud-mcp-server/)에 올라 있습니다.
 
 ## 자격증명
 
@@ -172,7 +172,7 @@ claude mcp add ncloud --scope user \
   -e NCP_ALLOW_WRITE=true \
   -e NCP_WRITE_ALLOWLIST="vserver:stopServerInstances,vserver:startServerInstances" \
   -e NCP_MCP_AUDIT_LOG="$HOME/ncloud-mcp-audit.jsonl" \
-  -- uvx ncloud-mcp-server@0.9.3
+  -- uvx ncloud-mcp-server@0.9.4
 ```
 
 다른 클라이언트는 서버 항목에 `"env"`를 넣습니다.
@@ -183,7 +183,7 @@ claude mcp add ncloud --scope user \
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.9.3"],
+      "args": ["ncloud-mcp-server@0.9.4"],
       "env": {
         "NCP_ALLOW_WRITE": "true",
         "NCP_WRITE_ALLOWLIST": "vserver:stopServerInstances,POST subaccount:/sub-accounts",
@@ -209,9 +209,12 @@ claude mcp add ncloud --scope user \
 
 - **파라미터와 바디는 키 이름만 남기고 값은 절대 남기지 않습니다.** 바디에 비밀번호나 초기화 스크립트가 들어갈 수 있기
   때문입니다. `request_id`는 응답에 NCP `requestId`가 있으면 그 값입니다.
-- `result`는 `ok`(상태 코드 400 미만), `error`(400 이상, 또는 요청을 보내기 전의 네트워크 오류), `unknown`(시간 초과나 보낸 뒤
-  연결이 끊김: NCP가 적용했을 수 있으니 리소스 상태를 확인), `rejected`(보내기 전에 거절, 예: `NCP_WRITE_ALLOWLIST`에 없음) 중
-  하나입니다. 에이전트가 바꾸려 한 것을 모두 남기기 위해 거절된 호출도 기록합니다.
+- `result`는 `ok`(상태 코드 400 미만), `error`(400 이상, 또는 요청을 보내기 전의 네트워크 오류), `unknown`(NCP가 적용했을 수
+  있으니 리소스 상태를 확인: 시간 초과나 보낸 뒤 연결이 끊김, 게이트웨이의 HTTP 502·504, 내부 오류, 요청 중 호출 취소),
+  `rejected`(보내기 전에 거절, 예: `NCP_WRITE_ALLOWLIST`에 없음) 중 하나입니다. 에이전트가 바꾸려 한 것을 모두 남기기 위해
+  거절된 호출도 기록합니다.
+- `target`은 요청 주소가 만들어진 뒤에는 `host/path`이고, 거절된 호출은 요청한 `service:action`(`vserver:stopServerInstances`)입니다.
+- HTTP 502·504를 받은 변경은 결과에 `warning`이 붙습니다. 적용됐을 수 있다는 뜻입니다.
 - 기록을 쓰지 못해도 변경 결과는 그대로이고, 결과에 `audit_warning`이 붙습니다.
 - 조회(`ncp_read`)는 기록하지 않습니다. `ncp_write`로 허용한 비밀값 조회는 기록합니다.
 

@@ -13,7 +13,7 @@ The tool definitions are small, so connecting the server costs almost no convers
 
 | Tool | Description |
 |---|---|
-| `ncp_profiles` | Usable profiles and zones, profiles disabled by the rules (with the reason), whether writes are enabled, the credentials file read, and configuration entries that could not be read. With `verify=true` (pub profiles), shows who owns each key (account ID, login alias, main/sub account). Secrets are never returned |
+| `ncp_profiles` | Usable profiles and zones, profiles disabled by the rules (with the reason), whether writes are enabled, the credentials file read, and configuration entries that could not be read. With `verify=true`, shows who owns each key (account ID, login alias, main/sub account). Secrets are never returned |
 | `ncp_search_docs` | Finds actions by name or words (English or Korean) in the bundled API guide spec. Works offline, no credentials |
 | `ncp_get_doc` | Shows an action's HTTP method, parameters (type, required, allowed values, defaults) and guide page, and whether `ncp_read` or `ncp_write` runs it. Works offline, no credentials |
 | `ncp_read` | 1 to 50 **read-only** API calls, run 5 at a time. Handles signing, `responseFormatType=json`, list parameter expansion, automatic paging, and `fields` to return only the fields you need. A failed item does not affect the others |
@@ -94,7 +94,7 @@ Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/).
 **Claude Code**: register it with one command.
 
 ```sh
-claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.3
+claude mcp add ncloud --scope user -- uvx ncloud-mcp-server@0.9.4
 ```
 
 `--scope` picks where it is registered.
@@ -112,13 +112,13 @@ Check with `claude mcp list`; remove with `claude mcp remove ncloud`.
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.9.3"]
+      "args": ["ncloud-mcp-server@0.9.4"]
     }
   }
 }
 ```
 
-Pinning a version (`@0.9.3`) is recommended. The package is published on [PyPI](https://pypi.org/project/ncloud-mcp-server/).
+Pinning a version (`@0.9.4`) is recommended. The package is published on [PyPI](https://pypi.org/project/ncloud-mcp-server/).
 
 ## Credentials
 
@@ -182,7 +182,7 @@ claude mcp add ncloud --scope user \
   -e NCP_ALLOW_WRITE=true \
   -e NCP_WRITE_ALLOWLIST="vserver:stopServerInstances,vserver:startServerInstances" \
   -e NCP_MCP_AUDIT_LOG="$HOME/ncloud-mcp-audit.jsonl" \
-  -- uvx ncloud-mcp-server@0.9.3
+  -- uvx ncloud-mcp-server@0.9.4
 ```
 
 Other clients: add an `"env"` object to the server entry.
@@ -193,7 +193,7 @@ Other clients: add an `"env"` object to the server entry.
   "mcpServers": {
     "ncloud": {
       "command": "uvx",
-      "args": ["ncloud-mcp-server@0.9.3"],
+      "args": ["ncloud-mcp-server@0.9.4"],
       "env": {
         "NCP_ALLOW_WRITE": "true",
         "NCP_WRITE_ALLOWLIST": "vserver:stopServerInstances,POST subaccount:/sub-accounts",
@@ -220,9 +220,13 @@ With `NCP_MCP_AUDIT_LOG=<file>`, every `ncp_write` call appends one JSON line to
 - **Only the names of parameters and body fields are written, never their values**: a body can hold a
   password or an init script. `request_id` is NCP's `requestId` when the response has one.
 - `result` is `ok` (status below 400), `error` (status 400 or above, or a network error before the
-  request was sent), `unknown` (timeout or a connection that broke after sending: NCP may have applied
-  it; check the resource) or `rejected` (refused before sending, e.g. not in `NCP_WRITE_ALLOWLIST`).
+  request was sent), `unknown` (NCP may have applied it; check the resource: a timeout or a connection
+  that broke after sending, HTTP 502 or 504 from the gateway, an internal error, or the call cancelled
+  in flight) or `rejected` (refused before sending, e.g. not in `NCP_WRITE_ALLOWLIST`).
   Rejected calls are logged so the log shows everything the agent tried to change.
+- `target` is `host/path` once the request is built; a rejected call has the `service:action` that was
+  asked for (`vserver:stopServerInstances`).
+- A write answered with HTTP 502 or 504 carries `warning` in its result: it may have been applied.
 - If the line cannot be written, the write's result is unchanged and carries `audit_warning`.
 - Reads (`ncp_read`) are not logged. Credential reads allowed through `ncp_write` are.
 

@@ -7,6 +7,37 @@ your configuration. Those entries are marked **Breaking**.
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-30
+
+No tool argument changes. `ncp_write` results can carry a new `warning` field, and some write
+outcomes are recorded as `unknown` instead of `error` in the audit log.
+
+### Fixed
+- `ncp_write` cancelled while its request is in flight (the client cancels the tool call, or the
+  server stops) is now written to the audit log as `unknown`. The line was missing, although NCP
+  may have applied the write.
+- `ncp_write` that fails inside the server after NCP answered (e.g. while shaping the result) now
+  says the request may or may not have been applied, instead of "the request was not completed".
+  The audit log already recorded it as `unknown`.
+- `ncp_write` answered with HTTP 502 or 504 by the API gateway is recorded as `unknown` (was
+  `error`) and its result carries `warning`: the service may have applied it before the gateway
+  gave up. 500, 503 and other statuses are unchanged.
+- The audit log is written with LF line endings on Windows too (it was CRLF).
+- A cut error body no longer suggests `fields` (they shape lists, not error bodies); its reason
+  says `the error body exceeded ...; error is cut JSON text`.
+- Docs: the README tool table said `verify=true` works for pub profiles only (all zones since
+  0.9.3); the server instructions gave the shared gateway as `ncloud.apigw.<zone>`, which is not
+  the government or financial host.
+
+### Added
+- Internal errors are logged to stderr with the exception type and the file, line and function of
+  each frame, never the exception's message or values (they can hold request data).
+- README and `audit.py` describe the `target` of a rejected write (`service:action`).
+
+### Changed
+- `pydantic>=2.12` is a declared dependency: `server.py` uses `pydantic_core` directly, which only
+  came in through `mcp`.
+
 ## [0.9.3] - 2026-12-30
 
 ### Added
@@ -442,7 +473,8 @@ No git tag exists for this version.
 - Automatic paging and a gateway host allowlist.
 - gitleaks pre-commit hook and GitHub Actions (gitleaks, pytest).
 
-[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.4...HEAD
+[0.9.4]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/revert12/ncloud-mcp-server/compare/v0.9.0...v0.9.1

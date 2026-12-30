@@ -120,7 +120,10 @@ def cap_result(result: dict[str, Any], limit: int,
     node, key = target or find_list(data) or (None, None)
 
     hint = ("result exceeded {limit} characters; request fewer columns with 'fields' "
-            "or narrow the query with params (raise NCP_MCP_MAX_RESULT_CHARS to allow more)")
+            "or narrow the query with params (raise NCP_MCP_MAX_RESULT_CHARS to allow more)"
+            if field == "data" else
+            "the error body exceeded {limit} characters (raise NCP_MCP_MAX_RESULT_CHARS to "
+            "see more of it)")
     if node is not None:
         items = node[key]
         prev = result.get("truncated") or {}
@@ -156,7 +159,7 @@ def cap_result(result: dict[str, Any], limit: int,
         if paging is not None and "returned" in paging:
             paging["returned"] = before
     result["truncated"] = {"returned": None, "total": None,
-                           "reason": hint.format(limit=limit) + "; data is cut JSON text"}
+                           "reason": hint.format(limit=limit) + f"; {field} is cut JSON text"}
     text = json.dumps(data, ensure_ascii=False, default=str)
     lo, hi = 0, len(text)
     while lo < hi:  # longest prefix that fits once re-encoded (quotes get escaped)
