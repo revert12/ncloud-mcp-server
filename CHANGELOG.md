@@ -17,6 +17,9 @@ your configuration. Those entries are marked **Breaking**.
     copies (the generated spec is byte-for-byte the same).
   - Tests share their config, fake-gateway and query-string helpers (`tests/helpers.py`) and
     one autouse fixture in `tests/conftest.py`.
+  - `client.call` (151 lines) is split into argument checks (`_checked_args`), service
+    resolution (`_target`), the read/write guard (`_guard`, moved unchanged, same order) and
+    result building (`_result_head`, `_error_result`, `_data_result`).
 
 ## [0.9.4] - 2026-12-30
 
