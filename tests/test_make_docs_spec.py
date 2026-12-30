@@ -93,6 +93,36 @@ def test_missing_zone_or_zone_without_operations_is_refused():
         mds.build(full)
 
 
+def _broken(zone, change):
+    full = full_spec()
+    change(full["zones"][zone])
+    return full
+
+
+@pytest.mark.parametrize("full, msg", [
+    (_broken("pub", lambda z: z.pop("checked_at")), "zone pub: checked_at is None, not a string"),
+    (_broken("gov", lambda z: z.update(docs={})), "zone gov: docs is not a list"),
+    (_broken("fin", lambda z: z["docs"].append("x")), r"zone fin: docs\[1\] is not an object"),
+    (_broken("pub", lambda z: z["docs"][0].pop("title")), r"docs\[0\] \('pub-list'\) title is None"),
+    (_broken("pub", lambda z: z["docs"][0].update(path="Compute")), r"\('pub-list'\) path is 'Compute'"),
+    (_broken("pub", lambda z: z["docs"][0].update(path=[1])), "path is not a list of strings"),
+    (_broken("gov", lambda z: z["docs"][0]["endpoints"][0].pop("method")), "endpoints are not a list"),
+])
+def test_a_zone_missing_keys_is_a_spec_error(full, msg):
+    with pytest.raises(mds.SpecError, match=msg):
+        mds.build(full)
+
+
+def test_a_zone_with_no_object_and_other_kinds_without_keys(capsys):
+    full = full_spec()
+    full["zones"]["pub"] = []
+    with pytest.raises(mds.SpecError, match="zone pub: not an object"):
+        mds.build(full)
+    full = full_spec({"pub": [{"kind": "datatype"}, {"kind": "other", "slug": "x"}]})
+    docs, _ = mds.build(full)  # only operations need slug, title, path and endpoints
+    assert len(docs) == 3
+
+
 def test_main_writes_nothing_and_exits_1_on_bad_input(tmp_path):
     src, out = tmp_path / "full.json", tmp_path / "out.json"
     out.write_text("old", encoding="utf-8")

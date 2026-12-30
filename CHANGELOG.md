@@ -20,6 +20,12 @@ your configuration. Those entries are marked **Breaking**.
   - `client.call` (151 lines) is split into argument checks (`_checked_args`), service
     resolution (`_target`), the read/write guard (`_guard`, moved unchanged, same order) and
     result building (`_result_head`, `_error_result`, `_data_result`).
+- `scripts/make_docs_spec.py` refuses a zone that lacks a key it reads (`version_slug`,
+  `checked_at`, `docs`; `slug`, `title`, `path`, `endpoints` of an operation) with an error
+  naming the zone and document, exit code 1 and nothing written, instead of a `KeyError`
+  traceback.
+- `scripts/refresh_sdk_apis.py` writes `tests/data/ncp_sdk_apis.txt` through a temporary file
+  (`make_docs_spec.write_atomic`), so an interrupted refresh leaves the old list.
 
 ### Documentation
 - The READMEs are a quick start (install, credentials, register, ask) with a short tool table

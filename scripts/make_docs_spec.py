@@ -12,7 +12,9 @@ services in separate tables that could not be told apart (docmap.split_params).
 
 Checks (a refresh must not ship a broken spec):
   * the full spec's "format" must be INPUT_FORMAT, and every zone of docmap.NODES must be in
-    it and keep at least one operation; otherwise nothing is written and the exit code is 1;
+    it and keep at least one operation, and a zone must have the keys this script reads
+    (version_slug, checked_at, docs; slug, title, path, endpoints of an operation); otherwise
+    nothing is written and the exit code is 1;
   * an action that guard.valid_action rejects (placeholders replaced), that still carries a
     service base (/vloadbalancer/v2getX) or that repeats its first half (/a/b/a/b) is reported
     as a WARNING and left out (--keep-suspect keeps it);
@@ -121,6 +123,42 @@ def connected(zone: str, docs: list[dict], keep_suspect: bool = False) -> tuple[
     return out, skipped
 
 
+def _check_zone(zone: str, data) -> None:
+    """SpecError unless the zone has every key this script reads (FORMAT.md of the builder),
+    instead of a KeyError or TypeError half way through."""
+    if not isinstance(data, dict):
+        raise SpecError(f"zone {zone}: not an object")
+    for key in ("version_slug", "checked_at"):
+        if not isinstance(data.get(key), str):
+            raise SpecError(f"zone {zone}: {key} is {data.get(key)!r}, not a string")
+    if not isinstance(data.get("docs"), list):
+        raise SpecError(f"zone {zone}: docs is not a list")
+    for i, doc in enumerate(data["docs"]):
+        problem = _doc_problem(doc)
+        if problem:
+            raise SpecError(f"zone {zone}: docs[{i}] {problem}")
+
+
+def _doc_problem(doc) -> str | None:
+    """What an operation document lacks of the keys connected() reads; others need only be objects."""
+    if not isinstance(doc, dict):
+        return "is not an object"
+    if doc.get("kind") != "operation":
+        return None
+    name = f"({doc.get('slug')!r})"
+    for key, kind in (("slug", str), ("title", str), ("path", list)):
+        if not isinstance(doc.get(key), kind):
+            return f"{name} {key} is {doc.get(key)!r}"
+    if not all(isinstance(p, str) for p in doc["path"]):
+        return f"{name} path is not a list of strings"
+    eps = doc.get("endpoints", [])
+    if not isinstance(eps, list) or not all(
+            isinstance(ep, dict) and isinstance(ep.get("uri"), str) and isinstance(ep.get("method"), list)
+            for ep in eps):
+        return f"{name} endpoints are not a list of {{method: [...], uri: ...}}"
+    return None
+
+
 def build(full: dict, keep_suspect: bool = False) -> tuple[list[dict], dict]:
     """(rows, sources) from a parsed full spec; SpecError when it cannot be used."""
     if not isinstance(full, dict) or full.get("format") != INPUT_FORMAT:
@@ -136,6 +174,7 @@ def build(full: dict, keep_suspect: bool = False) -> tuple[list[dict], dict]:
     for zone, data in zones.items():
         if zone not in docmap.NODES:
             continue
+        _check_zone(zone, data)
         sources[zone] = {k: data[k] for k in ("version_slug", "checked_at")}
         kept, skipped = connected(zone, data["docs"], keep_suspect)
         if not kept:
