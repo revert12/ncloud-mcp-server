@@ -107,7 +107,8 @@ Checked against the API docs. When one of them turns out to be wrong, fix the co
 ## Releases
 
 Bump the version in both `pyproject.toml` and `src/ncp_mcp/__init__.py`, run `uv lock`,
-update the install tag in `README.md` and `README.ko.md`, and move the `[Unreleased]` entries
+update the install tag in `README.md`, `README.ko.md`, `docs/configuration.md` and
+`docs/configuration.ko.md`, and move the `[Unreleased]` entries
 of `CHANGELOG.md` under the new version with its date (mark changes that need a configuration
 change as **Breaking**). After the PR is merged,
 the `tag-release` workflow (`.github/workflows/tag.yml`) tags `main` as `v<version>`,
